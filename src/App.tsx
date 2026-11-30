@@ -1,6 +1,5 @@
 import {
   Check,
-  Code2,
   Download,
   ExternalLink,
   ListChecks,
@@ -19,7 +18,11 @@ import { PortalView } from './components/PortalView';
 import { SiteBrowserView } from './components/SiteBrowserView';
 import { TermsGate } from './components/TermsGate';
 import { useDownloadManager } from './hooks/useDownloadManager';
-import { buildApiUrl, DEFAULT_WORKER_API_BASE } from './utils/apiBase';
+import {
+  buildApiUrl,
+  DEFAULT_WORKER_API_BASE,
+  SUGGESTED_WORKER_API_BASE,
+} from './utils/apiBase';
 import type {
   ActiveTab,
   ConnectionConfig,
@@ -117,6 +120,14 @@ export default function App() {
   const [momongaPagination, setMomongaPagination] = useState<PaginationInfo>(EMPTY_PAGINATION);
   const [loadingMomonga, setLoadingMomonga] = useState(false);
 
+  // Hitomi.la state
+  const [hitomiLoaded, setHitomiLoaded] = useState(false);
+  const [hitomiCategory, setHitomiCategory] = useState('index');
+  const [hitomiQuery, setHitomiQuery] = useState('');
+  const [hitomiItems, setHitomiItems] = useState<MangaCardItem[]>([]);
+  const [hitomiPagination, setHitomiPagination] = useState<PaginationInfo>(EMPTY_PAGINATION);
+  const [loadingHitomi, setLoadingHitomi] = useState(false);
+
   // pashalism state
   const [pashalismLoaded, setPashalismLoaded] = useState(false);
   const [pashalismCategory, setPashalismCategory] = useState('');
@@ -136,17 +147,11 @@ export default function App() {
   const [loadingEropuru, setLoadingEropuru] = useState(false);
 
   // Shared Base64 gallery reader state
-  const [lastGallerySite, setLastGallerySite] = useState<'momonga' | 'pashalism' | 'eropuru'>(
-    'momonga',
-  );
+  const [lastGallerySite, setLastGallerySite] = useState<
+    'momonga' | 'hitomi' | 'pashalism' | 'eropuru'
+  >('momonga');
   const [activeManga, setActiveManga] = useState<MangaDetail | null>(null);
   const [loadingMangaDetail, setLoadingMangaDetail] = useState(false);
-
-  // Extract state
-  const [extractUrlInput, setExtractUrlInput] = useState('');
-  const [extractHtmlInput, setExtractHtmlInput] = useState('');
-  const [loadingExtract, setLoadingExtract] = useState(false);
-  const [extractNotice, setExtractNotice] = useState('');
 
   // Player state
   const [activeVideo, setActiveVideo] = useState<ExtractedVideoDetail | null>(null);
@@ -171,6 +176,18 @@ export default function App() {
   const apiUrl = useCallback(
     (path: string) => buildApiUrl(path, config.apiBaseUrl),
     [config.apiBaseUrl],
+  );
+
+  const fetchApi = useCallback(
+    async (path: string, init?: RequestInit): Promise<Response> => {
+      const target = apiUrl(path);
+      const res = await fetch(target, init);
+      if (res.status === 404 && config.apiBaseUrl.trim() && target !== path) {
+        return fetch(path, init);
+      }
+      return res;
+    },
+    [apiUrl, config.apiBaseUrl],
   );
 
   const downloadManager = useDownloadManager(buildHeaders);
@@ -522,6 +539,52 @@ export default function App() {
     [apiUrl, buildHeaders],
   );
 
+  const loadHitomi = useCallback(
+    async (opts: { category?: string; q?: string; page?: number }) => {
+      const category = opts.category ?? 'index';
+      const q = (opts.q ?? '').trim();
+      const page = opts.page ?? 1;
+
+      setHitomiLoaded(true);
+      setHitomiCategory(category);
+      setHitomiQuery(q);
+      setLoadingHitomi(true);
+      setCfBlock(null);
+      setErrorMessage('');
+
+      try {
+        const params = new URLSearchParams({ category, page: String(page) });
+        if (q) params.set('q', q);
+
+        const res = await fetchApi(`/api/sites/hitomi/list?${params.toString()}`, {
+          headers: buildHeaders(),
+        });
+        const data = await readApiJson(res);
+
+        if (!res.ok || !data.ok) {
+          if (data.cloudflareBlocked) {
+            setCfBlock({ message: data.error, targetUrl: data.targetUrl });
+          } else {
+            setErrorMessage(data.error || 'Hitomi.la の取得に失敗しました');
+          }
+          return;
+        }
+
+        setHitomiItems(data.items ?? []);
+        setHitomiPagination(
+          data.pagination ?? { currentPage: page, hasNext: false, hasPrev: page > 1 },
+        );
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error ? err.message : 'Hitomi.la の通信に失敗しました',
+        );
+      } finally {
+        setLoadingHitomi(false);
+      }
+    },
+    [fetchApi, buildHeaders],
+  );
+
   const loadPashalism = useCallback(
     async (opts: { category?: string; q?: string; page?: number }) => {
       const category = opts.category ?? '';
@@ -625,6 +688,8 @@ export default function App() {
         void loadPornhub({ page: 1 });
       } else if (site === 'momonga' && !momongaLoaded) {
         void loadMomonga({ category: 'chin', page: 1 });
+      } else if (site === 'hitomi' && !hitomiLoaded) {
+        void loadHitomi({ category: 'index', page: 1 });
       } else if (site === 'pashalism' && !pashalismLoaded) {
         void loadPashalism({ category: '', page: 1 });
       } else if (site === 'eropuru' && !eropuruLoaded) {
@@ -638,6 +703,7 @@ export default function App() {
       twrankLoaded,
       pornhubLoaded,
       momongaLoaded,
+      hitomiLoaded,
       pashalismLoaded,
       eropuruLoaded,
       njavLoaded,
@@ -645,6 +711,7 @@ export default function App() {
       loadTwrank,
       loadPornhub,
       loadMomonga,
+      loadHitomi,
       loadPashalism,
       loadEropuru,
       loadNjavGenres,
@@ -702,7 +769,7 @@ export default function App() {
   };
 
   const openGallery = async (
-    site: 'momonga' | 'pashalism' | 'eropuru',
+    site: 'momonga' | 'hitomi' | 'pashalism' | 'eropuru',
     item: MangaCardItem,
   ) => {
     setLastGallerySite(site);
@@ -713,8 +780,10 @@ export default function App() {
 
     const routeSite = site === 'momonga' ? 'momon-ga' : site;
     try {
-      const params = new URLSearchParams({ url: item.url });
-      const res = await fetch(apiUrl(`/api/sites/${routeSite}/detail?${params.toString()}`), {
+      const params = new URLSearchParams(
+        site === 'hitomi' ? { url: item.url, id: item.id } : { url: item.url },
+      );
+      const res = await fetchApi(`/api/sites/${routeSite}/detail?${params.toString()}`, {
         headers: buildHeaders(),
       });
       const data = await readApiJson(res);
@@ -827,119 +896,6 @@ export default function App() {
     }
   };
 
-  const handleExtractSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    const urlTrimmed = extractUrlInput.trim();
-    setLoadingExtract(true);
-    setCfBlock(null);
-    setErrorMessage('');
-    setExtractNotice('');
-
-    try {
-      // If user pasted a direct Base64 gallery URL (momon-ga / pashalism / eropuru), open it in MangaReader
-      if (!extractHtmlInput.trim()) {
-        if (/^https:\/\/(www\.)?momon-ga\.com\/(fanzine|magazine)\//i.test(urlTrimmed)) {
-          setLoadingExtract(false);
-          await openGallery('momonga', {
-            id: 'direct',
-            title: 'momon-ga',
-            thumbnail: '',
-            url: urlTrimmed,
-          });
-          return;
-        }
-        if (/^https:\/\/(www\.)?pashalism\.com\/.+/i.test(urlTrimmed)) {
-          setLoadingExtract(false);
-          await openGallery('pashalism', {
-            id: 'direct',
-            title: 'ぱしゃりずむ',
-            thumbnail: '',
-            url: urlTrimmed,
-          });
-          return;
-        }
-        if (/^https:\/\/(www\.)?eropuru\.com\/package\/\d+/i.test(urlTrimmed)) {
-          setLoadingExtract(false);
-          await openGallery('eropuru', {
-            id: 'direct',
-            title: 'エロプル',
-            thumbnail: '',
-            url: urlTrimmed,
-          });
-          return;
-        }
-      }
-
-      const res = await fetch(apiUrl('/api/extract'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...buildHeaders(),
-        },
-        body: JSON.stringify({
-          url: urlTrimmed,
-          html: extractHtmlInput,
-        }),
-      });
-      const data = await readApiJson(res);
-
-      if (!res.ok || !data.ok) {
-        if (data.cloudflareBlocked) {
-          setCfBlock({ message: data.error, targetUrl: data.targetUrl });
-        } else {
-          setErrorMessage(data.error || '抽出に失敗しました');
-        }
-        return;
-      }
-
-      const detail = data.video as ExtractedVideoDetail | undefined;
-      const extractedGenres = (data.genres as GenreItem[]) ?? [];
-      const extractedVideos = (data.videos as VideoCardItem[]) ?? [];
-      const isMissav = urlTrimmed.includes('missav.');
-
-      if (extractedGenres.length > 0) {
-        if (isMissav) {
-          setMissavGenres(extractedGenres);
-        } else {
-          setNjavGenres(extractedGenres);
-        }
-      }
-
-      if (detail && detail.streams.length > 0) {
-        setActiveVideo(detail);
-        setActiveTab('player');
-        return;
-      }
-
-      if (extractedVideos.length > 0) {
-        if (isMissav) {
-          setMissavVideos(extractedVideos);
-          setActiveSite('missav');
-        } else {
-          setNjavVideos(extractedVideos);
-          setNjavQuery('HTML抽出一覧');
-          setActiveSite('njavtv');
-        }
-        setActiveTab('browse');
-        return;
-      }
-
-      if (extractedGenres.length > 0) {
-        setActiveSite(isMissav ? 'missav' : 'njavtv');
-        setActiveTab('browse');
-        return;
-      }
-
-      setExtractNotice(
-        'HTML内にストリームまたはジャンル・動画一覧を検出できませんでした。動画再生ページの完全なHTMLソースまたは .m3u8 URL を入力してください。',
-      );
-    } catch {
-      setErrorMessage('抽出リクエストに失敗しました');
-    } finally {
-      setLoadingExtract(false);
-    }
-  };
-
   const handleDirectM3u8Play = (e: FormEvent) => {
     e.preventDefault();
     const url = directM3u8Input.trim();
@@ -982,7 +938,6 @@ export default function App() {
   const navItems: Array<{ id: ActiveTab; label: string; count?: number }> = [
     { id: 'portal', label: 'サイト一覧' },
     { id: 'browse', label: '動画・漫画' },
-    { id: 'extract', label: 'URL・HTML抽出' },
     { id: 'downloads', label: 'キュー・履歴', count: downloadManager.queue.length },
     { id: 'settings', label: '接続設定' },
   ];
@@ -1159,6 +1114,12 @@ export default function App() {
             momongaPagination={momongaPagination}
             loadingMomonga={loadingMomonga}
             onLoadMomonga={(opts) => void loadMomonga(opts)}
+            hitomiCategory={hitomiCategory}
+            hitomiQuery={hitomiQuery}
+            hitomiItems={hitomiItems}
+            hitomiPagination={hitomiPagination}
+            loadingHitomi={loadingHitomi}
+            onLoadHitomi={(opts) => void loadHitomi(opts)}
             pashalismCategory={pashalismCategory}
             pashalismQuery={pashalismQuery}
             pashalismItems={pashalismItems}
@@ -1190,86 +1151,6 @@ export default function App() {
             buildHeaders={buildHeaders}
             apiBaseUrl={config.apiBaseUrl}
           />
-        )}
-
-        {/* EXTRACT TAB */}
-        {activeTab === 'extract' && (
-          <section className="max-w-4xl space-y-6">
-            <div className="space-y-1.5 border-b border-zinc-800/80 pb-6">
-              <h1 className="text-2xl font-bold tracking-tight text-white">
-                URL・HTMLソースから抽出
-              </h1>
-              <p className="text-sm text-zinc-400 leading-relaxed">
-                MissAV / Twrank / Pornhub / njavtv / momon-ga / ぱしゃりずむ / エロプル のページURL、直接の{' '}
-                <code className="font-mono text-zinc-200">.m3u8</code> や{' '}
-                <code className="font-mono text-zinc-200">.mp4</code>{' '}
-                URL、またはブラウザで開いたページの HTMLソースを貼り付けて再生・解析できます。
-              </p>
-            </div>
-
-            <form onSubmit={handleExtractSubmit} className="space-y-5">
-              <div className="space-y-2">
-                <label htmlFor="extract-url" className="block text-sm font-medium text-zinc-200">
-                  対象URL（ページURL または .m3u8 / .mp4 URL）
-                </label>
-                <input
-                  id="extract-url"
-                  type="url"
-                  value={extractUrlInput}
-                  onChange={(e) => setExtractUrlInput(e.target.value)}
-                  placeholder="https://missav.ws/ja/... または https://jp.pornhub.com/view_video.php?viewkey=..."
-                  className="w-full rounded-lg border border-zinc-800 bg-[#111520] px-4 py-2.5 text-sm font-mono text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
-                />
-              </div>
-
-              <div className="space-y-2">
-                <label htmlFor="extract-html" className="block text-sm font-medium text-zinc-200">
-                  HTMLソース / スクリプト貼り付け（Cloudflare通過後のブラウザソース用・任意）
-                </label>
-                <textarea
-                  id="extract-html"
-                  rows={9}
-                  value={extractHtmlInput}
-                  onChange={(e) => setExtractHtmlInput(e.target.value)}
-                  placeholder="ブラウザで対象ページを開き「ページのソースを表示 (Ctrl+U)」した内容をそのまま貼り付けると、難読化された HLS (.m3u8) やジャンル・動画一覧を安全に解析・抽出します..."
-                  className="w-full rounded-lg border border-zinc-800 bg-[#111520] p-4 text-xs font-mono text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
-                />
-              </div>
-
-              {extractNotice && (
-                <div className="rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-3 text-sm text-zinc-300">
-                  {extractNotice}
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="submit"
-                  disabled={loadingExtract || (!extractUrlInput.trim() && !extractHtmlInput.trim())}
-                  className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-rose-500 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
-                >
-                  {loadingExtract ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Code2 className="w-4 h-4" />
-                  )}
-                  抽出して再生 / 表示
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setExtractUrlInput('');
-                    setExtractHtmlInput('');
-                    setExtractNotice('');
-                  }}
-                  className="rounded-lg border border-zinc-800 bg-[#111520] px-4 py-2.5 text-sm font-medium text-zinc-300 hover:bg-zinc-800 transition-colors whitespace-nowrap shrink-0"
-                >
-                  クリア
-                </button>
-              </div>
-            </form>
-          </section>
         )}
 
         {/* PLAYER TAB */}
@@ -1450,7 +1331,7 @@ export default function App() {
                     ) : (
                       <p className="text-xs text-zinc-500">
                         {activeVideo
-                          ? 'このページからはストリーム URL を検出できませんでした。HTMLソース抽出をお試しください。'
+                          ? 'このページからはストリーム URL を検出できませんでした。'
                           : '動画を選択すると抽出されたストリーム一覧が表示されます。'}
                       </p>
                     )}
@@ -1552,7 +1433,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() =>
-                      setConfig((prev) => ({ ...prev, apiBaseUrl: DEFAULT_WORKER_API_BASE }))
+                      setConfig((prev) => ({ ...prev, apiBaseUrl: SUGGESTED_WORKER_API_BASE }))
                     }
                     className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 whitespace-nowrap"
                   >

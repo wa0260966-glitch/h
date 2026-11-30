@@ -35,6 +35,14 @@ const PORTAL_CARDS: PortalSiteCard[] = [
     siteId: 'momonga',
   },
   {
+    id: 'hitomi',
+    category: 'MANGA',
+    name: 'Hitomi.la',
+    description:
+      'hitomi.la の日本語同人誌・商業漫画・CGを新着・人気・キーワード検索から選び、すべてBase64画像で閲覧できます。',
+    siteId: 'hitomi',
+  },
+  {
     id: 'pashalism',
     category: 'IMAGE',
     name: 'ぱしゃりずむ',
@@ -65,14 +73,6 @@ const PORTAL_CARDS: PortalSiteCard[] = [
     description:
       'njavtv.com のジャンル一覧・作品検索・HLS抽出およびMP4バックグラウンドキューを利用できます。',
     siteId: 'njavtv',
-  },
-  {
-    id: 'extract',
-    category: 'TOOL',
-    name: 'URL・HTML抽出',
-    description:
-      '任意のページURL、.m3u8 URL、またはHTMLソースを直接貼り付けてHLS/HTML5再生・解析を行います。',
-    tabTarget: 'extract',
   },
 ];
 

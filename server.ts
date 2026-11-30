@@ -42,6 +42,72 @@ import {
   streamHlsDownload,
 } from './src/server/hls_downloader.ts';
 import { sanitizeSlug, validateExternalUrl } from './src/server/security.ts';
+import {
+  browseMissavViaRecombee,
+  extractVideoCode,
+  lookupMissavMetaViaRecombee,
+  parseJavggGenresFromHtml,
+  parseJavggListFromHtml,
+  resolveStreamsViaJavgg,
+  stripDisguisedPngHeader,
+} from './src/server/missav_resolver.ts';
+import {
+  browseHitomi,
+  fetchHitomiDetail,
+  HITOMI_REFERER,
+} from './src/server/hitomi_resolver.ts';
+
+function applyStreamHostHeaders(headers: Record<string, string>, rawUrl: string): void {
+  try {
+    const targetHost = new URL(rawUrl).hostname.toLowerCase();
+    if (
+      targetHost.includes('surrit.com') ||
+      targetHost.includes('nineyu.com') ||
+      targetHost.includes('njavtv.com')
+    ) {
+      headers.Referer = 'https://njavtv.com/';
+      headers.Origin = 'https://njavtv.com';
+    } else if (targetHost.includes('missav')) {
+      headers.Referer = 'https://missav.ws/';
+      headers.Origin = 'https://missav.ws';
+    } else if (
+      targetHost.includes('f4splay') ||
+      targetHost.includes('f4stream') ||
+      targetHost.includes('f4jav') ||
+      targetHost.includes('.f4s.') ||
+      targetHost.endsWith('.f4s.top') ||
+      targetHost === 'f4s.top'
+    ) {
+      headers.Referer = 'https://f4jav.xyz/';
+      headers.Origin = 'https://f4jav.xyz';
+    } else if (targetHost.includes('earnvid') || targetHost.includes('streamhg')) {
+      headers.Referer = `https://${targetHost}/`;
+      headers.Origin = `https://${targetHost}`;
+    } else if (targetHost.includes('sadie-shop') || targetHost.includes('skylar-shop')) {
+      headers.Referer = 'https://sadie-shop.site/';
+      headers.Origin = 'https://sadie-shop.site';
+    }
+  } catch {
+    // ignore malformed URL
+  }
+}
+
+async function bridgeFetchText(
+  url: string,
+  headers: Record<string, string> = {},
+): Promise<{ ok: boolean; status: number; text: string; finalUrl?: string }> {
+  const res = await bridgeFetchBinary(
+    url,
+    { 'User-Agent': DEFAULT_USER_AGENT, Accept: '*/*', ...headers },
+    { timeoutSec: 12, maxBytes: 4 * 1024 * 1024 },
+  );
+  return {
+    ok: res.ok,
+    status: res.status,
+    text: res.buffer.toString('utf8'),
+    finalUrl: res.finalUrl,
+  };
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = 3000;
@@ -142,6 +208,15 @@ async function startServer() {
       const result = await fetchTargetPage('https://njavtv.com/ja/genres', opts);
 
       if (!result.ok) {
+        const javggRes = await fetchTargetPage('https://javgg.net/jav/', {
+          ...opts,
+          allowedHosts: ['javgg.net', 'www.javgg.net'],
+        });
+        if (javggRes.ok) {
+          const genres = parseJavggGenresFromHtml(javggRes.html);
+          res.json({ ok: true, viaFlareSolverr: false, genres });
+          return;
+        }
         res.status(200).json({
           ok: false,
           cloudflareBlocked: result.cloudflareBlocked,
@@ -182,6 +257,30 @@ async function startServer() {
       const result = await fetchTargetPage(target.toString(), opts);
 
       if (!result.ok) {
+        const javggUrl =
+          page > 1
+            ? `https://javgg.net/genre/${encodeURIComponent(slug)}/page/${page}/`
+            : `https://javgg.net/genre/${encodeURIComponent(slug)}/`;
+        const javggRes = await fetchTargetPage(javggUrl, {
+          ...opts,
+          allowedHosts: ['javgg.net', 'www.javgg.net'],
+        });
+        if (javggRes.ok) {
+          const parsedFallback = parseJavggListFromHtml(javggRes.html, page);
+          const videosWithBase64 = await attachBase64Thumbnails(
+            parsedFallback.videos,
+            8,
+            'https://javgg.net/',
+          );
+          res.json({
+            ok: true,
+            slug,
+            viaFlareSolverr: false,
+            videos: videosWithBase64,
+            pagination: parsedFallback.pagination,
+          });
+          return;
+        }
         res.status(200).json({
           ok: false,
           cloudflareBlocked: result.cloudflareBlocked,
@@ -231,6 +330,53 @@ async function startServer() {
       const result = await fetchTargetPage(target.toString(), opts);
 
       if (!result.ok) {
+        const javggSearchUrl =
+          page > 1
+            ? `https://javgg.net/page/${page}/?s=${encodeURIComponent(query)}`
+            : `https://javgg.net/?s=${encodeURIComponent(query)}`;
+        const javggRes = await fetchTargetPage(javggSearchUrl, {
+          ...opts,
+          allowedHosts: ['javgg.net', 'www.javgg.net'],
+        });
+        if (javggRes.ok) {
+          const parsedFallback = parseJavggListFromHtml(javggRes.html, page);
+          if (parsedFallback.videos.length > 0) {
+            const videosWithBase64 = await attachBase64Thumbnails(
+              parsedFallback.videos,
+              8,
+              'https://javgg.net/',
+            );
+            res.json({
+              ok: true,
+              query,
+              viaFlareSolverr: false,
+              videos: videosWithBase64,
+              pagination: parsedFallback.pagination,
+            });
+            return;
+          }
+        }
+        const recombeeSearch = await browseMissavViaRecombee({
+          mode: 'search',
+          q: query,
+          page,
+          sort,
+        });
+        if (recombeeSearch.videos.length > 0) {
+          const videosWithBase64 = await attachBase64Thumbnails(
+            recombeeSearch.videos,
+            8,
+            'https://missav.ws/',
+          );
+          res.json({
+            ok: true,
+            query,
+            viaFlareSolverr: false,
+            videos: videosWithBase64,
+            pagination: recombeeSearch.pagination,
+          });
+          return;
+        }
         res.status(200).json({
           ok: false,
           cloudflareBlocked: result.cloudflareBlocked,
@@ -288,32 +434,50 @@ async function startServer() {
       }
 
       const opts = readFetcherOptions(req);
-      const result = await fetchTargetPage(targetUrl, {
-        ...opts,
-        allowedHosts: ['missav.ws', 'www.missav.ws', 'missav.ai', 'www.missav.ai', 'missav.com', 'www.missav.com'],
-      });
-
-      if (!result.ok) {
-        res.status(200).json({
-          ok: false,
-          cloudflareBlocked: result.cloudflareBlocked,
-          error: result.error,
-          targetUrl,
+      const hasSolver = Boolean(opts.flareSolverrUrl?.trim() || process.env.FLARESOLVERR_URL?.trim());
+      if (hasSolver) {
+        const result = await fetchTargetPage(targetUrl, {
+          ...opts,
+          allowedHosts: ['missav.ws', 'www.missav.ws', 'missav.ai', 'www.missav.ai', 'missav.com', 'www.missav.com'],
         });
-        return;
+        if (result.ok) {
+          const genres = parseGenresFromHtml(result.html, 'https://missav.ws');
+          const parsed = parseVideosFromHtml(result.html, page, 'https://missav.ws');
+          const videosWithBase64 = await attachBase64Thumbnails(parsed.videos, 8, 'https://missav.ws/');
+          res.json({
+            ok: true,
+            viaFlareSolverr: result.viaFlareSolverr,
+            genres,
+            videos: videosWithBase64,
+            pagination: parsed.pagination,
+            targetUrl: result.finalUrl,
+          });
+          return;
+        }
       }
 
-      const genres = parseGenresFromHtml(result.html, 'https://missav.ws');
-      const parsed = parseVideosFromHtml(result.html, page, 'https://missav.ws');
-      const videosWithBase64 = await attachBase64Thumbnails(parsed.videos, 8, 'https://missav.ws/');
+      // Direct Recombee API (unofficial-api-for-missav mechanism) — bypasses Cloudflare 403 cleanly
+      const recombeeData = await browseMissavViaRecombee({
+        mode,
+        slug: rawSlug,
+        q,
+        page,
+        sort,
+      });
+      const videosWithBase64 = await attachBase64Thumbnails(
+        recombeeData.videos,
+        8,
+        'https://missav.ws/',
+      );
 
       res.json({
         ok: true,
-        viaFlareSolverr: result.viaFlareSolverr,
-        genres,
+        viaFlareSolverr: false,
+        viaRecombee: true,
+        genres: recombeeData.genres,
         videos: videosWithBase64,
-        pagination: parsed.pagination,
-        targetUrl: result.finalUrl,
+        pagination: recombeeData.pagination,
+        targetUrl,
       });
     } catch (err) {
       res.status(400).json({
@@ -757,6 +921,78 @@ async function startServer() {
     }
   });
 
+  // 7. Hitomi.la (https://hitomi.la/) — Base64 manga reader
+  app.get('/api/sites/hitomi/list', async (req: Request, res: Response) => {
+    try {
+      const category = String(req.query.category ?? 'index').trim();
+      const q = String(req.query.q ?? '').trim();
+      const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+
+      const hitomiBinary = (
+        targetUrl: string,
+        headers: Record<string, string> = {},
+        options: { timeoutSec?: number; maxBytes?: number } = {},
+      ) =>
+        bridgeFetchBinary(
+          targetUrl,
+          { 'User-Agent': DEFAULT_USER_AGENT, Accept: '*/*', ...headers },
+          options,
+        );
+
+      const parsed = await browseHitomi(
+        { category, q, page },
+        bridgeFetchText,
+        hitomiBinary,
+      );
+      const itemsWithBase64 = await attachBase64Thumbnails(
+        parsed.items,
+        8,
+        HITOMI_REFERER,
+      );
+      res.json({
+        ok: true,
+        items: itemsWithBase64,
+        pagination: parsed.pagination,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Hitomi.la の取得に失敗しました',
+      });
+    }
+  });
+
+  app.get('/api/sites/hitomi/detail', async (req: Request, res: Response) => {
+    try {
+      const rawUrl = String(req.query.url ?? req.query.id ?? '').trim();
+      if (!rawUrl) {
+        res.status(400).json({ ok: false, error: '作品ID または URL を指定してください' });
+        return;
+      }
+
+      const detail = await fetchHitomiDetail(rawUrl, bridgeFetchText);
+      const initialImages = await fetchImagesAsBase64Batch(
+        detail.pageUrls.slice(0, 12),
+        HITOMI_REFERER,
+        8,
+      );
+
+      res.json({
+        ok: true,
+        manga: {
+          ...detail,
+          referer: HITOMI_REFERER,
+          initialImages,
+        },
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Hitomi.la 作品の解析に失敗しました',
+      });
+    }
+  });
+
   // Batch Base64 converter for remaining manga pages
   app.post('/api/manga/pages', async (req: Request, res: Response) => {
     try {
@@ -823,9 +1059,92 @@ async function startServer() {
       }
 
       const opts = readFetcherOptions(req);
-      const result = await fetchTargetPage(targetUrl, opts);
+      const hasSolver = Boolean(opts.flareSolverrUrl?.trim() || process.env.FLARESOLVERR_URL?.trim());
+      const isMissavTarget = site === 'missav' || targetUrl.includes('missav.');
+      const isNjavTarget = site === 'njavtv' || targetUrl.includes('njavtv.');
+
+      // For MissAV without FlareSolverr, skip direct 403 wait and resolve metadata + streams cleanly
+      const result =
+        isMissavTarget && !hasSolver
+          ? {
+              ok: false,
+              status: 403,
+              html: '',
+              finalUrl: targetUrl,
+              cloudflareBlocked: true,
+              viaFlareSolverr: false,
+              error: 'missav.ws blocked',
+            }
+          : await fetchTargetPage(targetUrl, opts);
 
       if (!result.ok) {
+        if (isMissavTarget || isNjavTarget) {
+          const slugCandidate = rawSlug || targetUrl.split('/').pop() || '';
+          const code = extractVideoCode(slugCandidate);
+
+          // Try njavtv.com directly via Python bridge first (works cleanly on local server)
+          const njavMirrorUrl = `https://njavtv.com/ja/${encodeURIComponent(code.toLowerCase())}`;
+          const [meta, njavMirrorRes, javggRes] = await Promise.all([
+            lookupMissavMetaViaRecombee(slugCandidate),
+            isMissavTarget ? fetchTargetPage(njavMirrorUrl, opts) : Promise.resolve(null),
+            resolveStreamsViaJavgg(slugCandidate, bridgeFetchText),
+          ]);
+
+          const mergedStreams = [];
+          let mirrorDetail = null;
+          if (njavMirrorRes && njavMirrorRes.ok) {
+            mirrorDetail = extractStreamsFromHtml(njavMirrorRes.html, njavMirrorRes.finalUrl);
+            mergedStreams.push(...mirrorDetail.streams);
+          }
+          for (const s of javggRes.streams) {
+            if (!mergedStreams.some((existing) => existing.url === s.url)) {
+              mergedStreams.push(s);
+            }
+          }
+
+          if (mergedStreams.length > 0) {
+            let poster =
+              meta?.poster ||
+              mirrorDetail?.poster ||
+              javggRes.detailFromJavgg.poster ||
+              '';
+            if (poster) {
+              const posterB64 = await fetchImageAsBase64(poster, 'https://missav.ws/');
+              if (posterB64) poster = posterB64;
+            }
+            res.json({
+              ok: true,
+              viaFlareSolverr: false,
+              viaFallback: true,
+              video: {
+                slug: slugCandidate || code.toLowerCase(),
+                code,
+                title:
+                  meta?.title ||
+                  mirrorDetail?.title ||
+                  javggRes.detailFromJavgg.title ||
+                  code,
+                poster,
+                duration: meta?.duration || mirrorDetail?.duration || '',
+                releaseDate: meta?.releaseDate || mirrorDetail?.releaseDate || '',
+                actresses:
+                  (meta?.actresses?.length ? meta.actresses : mirrorDetail?.actresses) ?? [],
+                genres:
+                  (meta?.genres?.length
+                    ? meta.genres
+                    : mirrorDetail?.genres?.length
+                      ? mirrorDetail.genres
+                      : javggRes.detailFromJavgg.genres) ?? [],
+                maker: meta?.maker || mirrorDetail?.maker || '',
+                description: mirrorDetail?.description || '',
+                sourceUrl: targetUrl,
+                streams: mergedStreams,
+              },
+            });
+            return;
+          }
+        }
+
         const isTwrank503 =
           targetUrl.includes('twrank.net') && result.status === 503;
         res.status(200).json({
@@ -955,6 +1274,74 @@ async function startServer() {
       const result = await fetchTargetPage(validated.toString(), opts);
 
       if (!result.ok) {
+        const hostLower = validated.hostname.toLowerCase();
+        if (hostLower.includes('missav.') || hostLower.includes('njavtv.')) {
+          const slugCandidate = validated.pathname.split('/').filter(Boolean).pop() || '';
+          const code = extractVideoCode(slugCandidate);
+          const njavMirrorUrl = `https://njavtv.com/ja/${encodeURIComponent(code.toLowerCase())}`;
+          const [meta, njavMirrorRes, javggRes] = await Promise.all([
+            lookupMissavMetaViaRecombee(slugCandidate),
+            hostLower.includes('missav.')
+              ? fetchTargetPage(njavMirrorUrl, opts)
+              : Promise.resolve(null),
+            resolveStreamsViaJavgg(slugCandidate, bridgeFetchText),
+          ]);
+          const mergedStreams = [];
+          let mirrorDetail = null;
+          if (njavMirrorRes && njavMirrorRes.ok) {
+            mirrorDetail = extractStreamsFromHtml(njavMirrorRes.html, njavMirrorRes.finalUrl);
+            mergedStreams.push(...mirrorDetail.streams);
+          }
+          for (const s of javggRes.streams) {
+            if (!mergedStreams.some((existing) => existing.url === s.url)) {
+              mergedStreams.push(s);
+            }
+          }
+          if (mergedStreams.length > 0) {
+            let poster =
+              meta?.poster ||
+              mirrorDetail?.poster ||
+              javggRes.detailFromJavgg.poster ||
+              '';
+            if (poster) {
+              const posterB64 = await fetchImageAsBase64(poster, 'https://missav.ws/');
+              if (posterB64) poster = posterB64;
+            }
+            res.json({
+              ok: true,
+              mode: 'url',
+              viaFlareSolverr: false,
+              video: {
+                slug: slugCandidate || code.toLowerCase(),
+                code,
+                title:
+                  meta?.title ||
+                  mirrorDetail?.title ||
+                  javggRes.detailFromJavgg.title ||
+                  code,
+                poster,
+                duration: meta?.duration || mirrorDetail?.duration || '',
+                releaseDate: meta?.releaseDate || mirrorDetail?.releaseDate || '',
+                actresses:
+                  (meta?.actresses?.length ? meta.actresses : mirrorDetail?.actresses) ?? [],
+                genres:
+                  (meta?.genres?.length
+                    ? meta.genres
+                    : mirrorDetail?.genres?.length
+                      ? mirrorDetail.genres
+                      : javggRes.detailFromJavgg.genres) ?? [],
+                maker: meta?.maker || mirrorDetail?.maker || '',
+                description: mirrorDetail?.description || '',
+                sourceUrl: validated.toString(),
+                streams: mergedStreams,
+              },
+              genres: [],
+              videos: [],
+            });
+            return;
+          }
+        }
+
         res.status(200).json({
           ok: false,
           cloudflareBlocked: result.cloudflareBlocked,
@@ -1027,22 +1414,7 @@ async function startServer() {
         'User-Agent': ua,
         Accept: '*/*',
       };
-      try {
-        const targetHost = new URL(targetRaw).hostname.toLowerCase();
-        if (
-          targetHost.includes('surrit.com') ||
-          targetHost.includes('nineyu.com') ||
-          targetHost.includes('njavtv.com')
-        ) {
-          reqHeaders.Referer = 'https://njavtv.com/';
-          reqHeaders.Origin = 'https://njavtv.com';
-        } else if (targetHost.includes('missav')) {
-          reqHeaders.Referer = 'https://missav.ws/';
-          reqHeaders.Origin = 'https://missav.ws';
-        }
-      } catch {
-        // leave Referer unset for malformed URL (validated below)
-      }
+      applyStreamHostHeaders(reqHeaders, targetRaw);
       const rangeHeader = req.header('range');
       if (rangeHeader) {
         reqHeaders.Range = rangeHeader;
@@ -1083,11 +1455,13 @@ async function startServer() {
         return;
       }
 
-      const buffer = upstream.buffer;
+      const strippedPng = stripDisguisedPngHeader(upstream.buffer);
+      const buffer = strippedPng.buffer;
       if (
-        (lowerUrl.includes('.jpeg') || lowerUrl.includes('.jpg') || contentType.startsWith('image/')) &&
-        buffer.length > 0 &&
-        buffer[0] === 0x47
+        strippedPng.stripped ||
+        ((lowerUrl.includes('.jpeg') || lowerUrl.includes('.jpg') || lowerUrl.includes('.png') || contentType.startsWith('image/')) &&
+          buffer.length > 0 &&
+          buffer[0] === 0x47)
       ) {
         res.setHeader('Content-Type', 'video/mp2t');
       } else if (contentType) {
@@ -1121,14 +1495,7 @@ async function startServer() {
       const validated = await validateExternalUrl(targetRaw);
       const ua = req.header('x-custom-ua') || DEFAULT_USER_AGENT;
       const variantHeaders: Record<string, string> = { 'User-Agent': ua };
-      const vHost = validated.hostname.toLowerCase();
-      if (vHost.includes('surrit.com') || vHost.includes('nineyu.com') || vHost.includes('njavtv.com')) {
-        variantHeaders.Referer = 'https://njavtv.com/';
-        variantHeaders.Origin = 'https://njavtv.com';
-      } else if (vHost.includes('missav')) {
-        variantHeaders.Referer = 'https://missav.ws/';
-        variantHeaders.Origin = 'https://missav.ws';
-      }
+      applyStreamHostHeaders(variantHeaders, validated.toString());
       const upstream = await bridgeFetchBinary(
         validated.toString(),
         variantHeaders,
@@ -1344,6 +1711,7 @@ async function startServer() {
       try {
         const h = new URL(targetRaw).hostname.toLowerCase();
         if (h.includes('momon-ga')) referer = 'https://momon-ga.com/';
+        else if (h.includes('gold-usergeneratedcontent.net') || h.includes('hitomi.la')) referer = 'https://hitomi.la/';
         else if (h.includes('pashalism')) referer = 'https://pashalism.com/';
         else if (h.includes('eropuru')) referer = 'https://www.eropuru.com/';
         else if (h.includes('phncdn') || h.includes('pornhub')) referer = 'https://jp.pornhub.com/';

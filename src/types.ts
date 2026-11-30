@@ -84,6 +84,7 @@ export type SiteId =
   | 'twrank'
   | 'pornhub'
   | 'momonga'
+  | 'hitomi'
   | 'pashalism'
   | 'eropuru';
 
@@ -91,7 +92,6 @@ export type ActiveTab =
   | 'portal'
   | 'browse'
   | 'manga'
-  | 'extract'
   | 'player'
   | 'downloads'
   | 'settings';

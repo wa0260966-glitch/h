@@ -326,7 +326,7 @@ export function HlsPlayer({
         <Play className="w-10 h-10 text-zinc-600 mb-3" />
         <p className="text-base font-medium text-zinc-200">再生可能なストリームが未選択です</p>
         <p className="text-sm text-zinc-500 mt-1 max-w-md">
-          ジャンル一覧・検索から動画を選ぶか、URL・HTML抽出タブから .m3u8 URL を読み込んでください。
+          動画一覧・検索から動画を選ぶか、上部の入力欄から .m3u8 / .mp4 URL を読み込んでください。
         </p>
       </div>
     );

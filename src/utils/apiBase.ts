@@ -1,4 +1,5 @@
-export const DEFAULT_WORKER_API_BASE = 'https://ero.h4534470.workers.dev';
+export const DEFAULT_WORKER_API_BASE = '';
+export const SUGGESTED_WORKER_API_BASE = 'https://ero.h4534470.workers.dev';
 
 export function normalizeApiBase(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, '');

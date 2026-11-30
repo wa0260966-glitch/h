@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { Response } from 'express';
 import muxjs from 'mux.js';
 import { bridgeFetchBinary, DEFAULT_USER_AGENT } from './fetcher.ts';
+import { stripDisguisedPngHeader } from './missav_resolver.ts';
 import { validateExternalUrl } from './security.ts';
 
 export interface ParsedHlsVariant {
@@ -238,6 +239,28 @@ export async function streamHlsDownload(options: {
   } else if (targetHost.includes('missav')) {
     reqHeaders.Referer = 'https://missav.ws/';
     reqHeaders.Origin = 'https://missav.ws';
+  } else if (
+    targetHost.includes('f4splay') ||
+    targetHost.includes('f4stream') ||
+    targetHost.includes('f4jav') ||
+    targetHost.includes('.f4s.') ||
+    targetHost.endsWith('.f4s.top') ||
+    targetHost === 'f4s.top'
+  ) {
+    reqHeaders.Referer = 'https://f4jav.xyz/';
+    reqHeaders.Origin = 'https://f4jav.xyz';
+  } else if (
+    targetHost.includes('earnvid') ||
+    targetHost.includes('streamhg')
+  ) {
+    reqHeaders.Referer = `https://${targetHost}/`;
+    reqHeaders.Origin = `https://${targetHost}`;
+  } else if (
+    targetHost.includes('sadie-shop') ||
+    targetHost.includes('skylar-shop')
+  ) {
+    reqHeaders.Referer = 'https://sadie-shop.site/';
+    reqHeaders.Origin = 'https://sadie-shop.site';
   }
 
   // 1. Fetch playlist (resolve master -> highest quality variant if needed)
@@ -282,7 +305,7 @@ export async function streamHlsDownload(options: {
       throw new Error(`セグメント取得失敗 (${seg.sequence}): HTTP ${segRes.status}`);
     }
 
-    let data = segRes.buffer;
+    let data = stripDisguisedPngHeader(segRes.buffer).buffer;
     if (seg.key) {
       let keyBuf = keyCache.get(seg.key.uri);
       if (!keyBuf) {
@@ -299,6 +322,7 @@ export async function streamHlsDownload(options: {
       const iv = seg.key.iv ?? sequenceToIv(seg.sequence);
       const decipher = crypto.createDecipheriv('aes-128-cbc', keyBuf, iv);
       data = Buffer.concat([decipher.update(data), decipher.final()]);
+      data = stripDisguisedPngHeader(data).buffer;
     }
     return data;
   };

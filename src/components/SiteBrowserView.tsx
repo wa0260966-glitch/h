@@ -121,6 +121,16 @@ const MOMONGA_CATEGORIES = [
   { value: 'rated', label: '高評価' },
 ];
 
+const HITOMI_CATEGORIES = [
+  { value: 'index', label: '新着 (日本語)' },
+  { value: 'popular_today', label: '今日人気' },
+  { value: 'popular_week', label: '週間人気' },
+  { value: 'popular_month', label: '月間人気' },
+  { value: 'doujinshi', label: '同人誌' },
+  { value: 'manga', label: '商業漫画' },
+  { value: 'artistcg', label: 'CG集' },
+];
+
 const PASHALISM_CATEGORIES = [
   { value: '', label: '新着' },
   { value: 'oppai', label: 'おっぱい' },
@@ -158,6 +168,7 @@ const SITE_TABS: Array<{ id: SiteId; label: string }> = [
   { id: 'missav', label: 'MissAV' },
   { id: 'twrank', label: 'Twrank' },
   { id: 'momonga', label: 'momon-ga' },
+  { id: 'hitomi', label: 'Hitomi.la' },
   { id: 'pashalism', label: 'ぱしゃりずむ' },
   { id: 'eropuru', label: 'エロプル' },
   { id: 'pornhub', label: 'Pornhub' },
@@ -219,6 +230,13 @@ interface SiteBrowserViewProps {
   momongaPagination: PaginationInfo;
   loadingMomonga: boolean;
   onLoadMomonga: (opts: { category?: string; q?: string; page?: number }) => void;
+  // hitomi
+  hitomiCategory: string;
+  hitomiQuery: string;
+  hitomiItems: MangaCardItem[];
+  hitomiPagination: PaginationInfo;
+  loadingHitomi: boolean;
+  onLoadHitomi: (opts: { category?: string; q?: string; page?: number }) => void;
   // pashalism
   pashalismCategory: string;
   pashalismQuery: string;
@@ -236,7 +254,7 @@ interface SiteBrowserViewProps {
   loadingEropuru: boolean;
   onLoadEropuru: (opts: { path?: string; p?: number; s?: string }) => void;
   // Shared Base64 gallery opener
-  onOpenGallery: (site: 'momonga' | 'pashalism' | 'eropuru', item: MangaCardItem) => void;
+  onOpenGallery: (site: 'momonga' | 'hitomi' | 'pashalism' | 'eropuru', item: MangaCardItem) => void;
 }
 
 export function SiteBrowserView({
@@ -282,6 +300,12 @@ export function SiteBrowserView({
   momongaPagination,
   loadingMomonga,
   onLoadMomonga,
+  hitomiCategory,
+  hitomiQuery,
+  hitomiItems,
+  hitomiPagination,
+  loadingHitomi,
+  onLoadHitomi,
   pashalismCategory,
   pashalismQuery,
   pashalismItems,
@@ -313,6 +337,8 @@ export function SiteBrowserView({
       onLoadPornhub({ q, sort: pornhubSort, page: 1 });
     } else if (activeSite === 'momonga') {
       onLoadMomonga({ category: momongaCategory, q, page: 1 });
+    } else if (activeSite === 'hitomi') {
+      onLoadHitomi({ category: hitomiCategory, q, page: 1 });
     } else if (activeSite === 'pashalism') {
       onLoadPashalism({ category: pashalismCategory, q, page: 1 });
     }
@@ -482,9 +508,11 @@ export function SiteBrowserView({
                 placeholder={
                   activeSite === 'momonga'
                     ? '漫画・作家を検索...'
-                    : activeSite === 'pashalism'
-                      ? 'ぱしゃりずむを検索...'
-                      : '動画を検索（キーワード・品番）...'
+                    : activeSite === 'hitomi'
+                      ? 'キーワード・タグ・ID検索 (例: 巨乳 / ntr)...'
+                      : activeSite === 'pashalism'
+                        ? 'ぱしゃりずむを検索...'
+                        : '動画を検索（キーワード・品番）...'
                 }
                 className="w-56 sm:w-64 rounded-lg border border-zinc-800 bg-[#111520] pl-9 pr-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
               />
@@ -602,7 +630,7 @@ export function SiteBrowserView({
                 page: nextPage,
                 sort: missavSort,
               }),
-            '表示できる動画がありません。Cloudflare ブロック時は「接続設定」の FlareSolverr または「URL・HTML抽出」をご利用ください。',
+            '表示できる動画がありません。Cloudflare ブロック時は「接続設定」の FlareSolverr をご利用ください。',
           )}
         </div>
       )}
@@ -838,6 +866,148 @@ export function SiteBrowserView({
                         category: momongaCategory,
                         q: momongaQuery,
                         page: momongaPagination.currentPage + 1,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-4 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    次へ
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* HITOMI.LA MANGA VIEW */}
+      {activeSite === 'hitomi' && (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h1 className="text-xl font-bold text-white">
+                Hitomi.la · 漫画リーダー（Base64変換）
+                {hitomiQuery ? ` · 検索: ${hitomiQuery}` : ''}
+              </h1>
+              <p className="text-xs text-zinc-400">
+                hitomi.la のサムネイルと漫画全ページをサーバー経由で Base64 に変換して安全に表示します。
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-zinc-800 bg-[#111520] p-1">
+                {HITOMI_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat.value}
+                    type="button"
+                    onClick={() =>
+                      onLoadHitomi({ category: cat.value, q: '', page: 1 })
+                    }
+                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      !hitomiQuery && hitomiCategory === cat.value
+                        ? 'bg-rose-600 text-white'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onLoadHitomi({
+                    category: hitomiCategory,
+                    q: hitomiQuery,
+                    page: hitomiPagination.currentPage,
+                  })
+                }
+                disabled={loadingHitomi}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingHitomi ? 'animate-spin' : ''}`} />
+                再取得
+              </button>
+            </div>
+          </div>
+
+          {loadingHitomi ? (
+            <div className="py-16 flex flex-col items-center justify-center gap-3 text-zinc-400">
+              <Loader2 className="w-6 h-6 animate-spin text-rose-500" />
+              <span className="text-sm">Hitomi.la 一覧を取得しサムネイルを Base64 変換中...</span>
+            </div>
+          ) : hitomiItems.length === 0 ? (
+            <div className="rounded-xl border border-zinc-800/80 bg-[#111520] p-10 text-center space-y-2">
+              <BookOpen className="w-8 h-8 text-zinc-600 mx-auto" />
+              <p className="text-sm text-zinc-300">作品が見つかりませんでした。</p>
+            </div>
+          ) : (
+            <div className="space-y-6">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-5">
+                {hitomiItems.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onOpenGallery('hitomi', item)}
+                    className="group text-left space-y-2.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded-lg"
+                  >
+                    <MediaThumbnail
+                      src={item.thumbnail}
+                      alt={item.title}
+                      code={item.id}
+                      portrait
+                      apiBaseUrl={apiBaseUrl}
+                    />
+                    <div className="space-y-1 px-0.5">
+                      <h3 className="text-sm font-medium text-zinc-200 group-hover:text-white line-clamp-2 leading-snug">
+                        {item.title}
+                      </h3>
+                      {(item.label || item.likes || item.date) && (
+                        <div className="flex items-center gap-1.5 text-xs font-mono tabular-nums text-zinc-500 truncate">
+                          {item.label && (
+                            <span className="text-rose-400 truncate">{item.label}</span>
+                          )}
+                          {item.label && item.likes && <span aria-hidden="true">·</span>}
+                          {item.likes && <span className="shrink-0">{item.likes}</span>}
+                          {!item.label && item.date && (
+                            <span className="shrink-0">{item.date}</span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              {(hitomiPagination.hasPrev || hitomiPagination.hasNext) && (
+                <div className="flex items-center justify-center gap-3 pt-2">
+                  <button
+                    type="button"
+                    disabled={!hitomiPagination.hasPrev}
+                    onClick={() =>
+                      onLoadHitomi({
+                        category: hitomiCategory,
+                        q: hitomiQuery,
+                        page: Math.max(1, hitomiPagination.currentPage - 1),
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-4 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                    前へ
+                  </button>
+                  <span className="text-xs font-mono tabular-nums text-zinc-400">
+                    {hitomiPagination.currentPage}
+                    {hitomiPagination.totalPages ? ` / ${hitomiPagination.totalPages.toLocaleString()}` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!hitomiPagination.hasNext}
+                    onClick={() =>
+                      onLoadHitomi({
+                        category: hitomiCategory,
+                        q: hitomiQuery,
+                        page: hitomiPagination.currentPage + 1,
                       })
                     }
                     className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-4 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap"

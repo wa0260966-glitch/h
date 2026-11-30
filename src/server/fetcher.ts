@@ -297,6 +297,10 @@ export const DEFAULT_ALLOWED_SITE_HOSTS = [
   'www.missav.ai',
   'missav.com',
   'www.missav.com',
+  'javgg.net',
+  'www.javgg.net',
+  '123av.com',
+  'www.123av.com',
   'twrank.net',
   'www.twrank.net',
   'momon-ga.com',
@@ -413,7 +417,7 @@ export async function fetchTargetPage(
       finalUrl: res.finalUrl || validatedTarget.toString(),
       cloudflareBlocked: true,
       viaFlareSolverr: false,
-      error: `${validatedTarget.hostname} が Cloudflare Managed Challenge (${res.status}) を返しました。接続設定から FlareSolverr を指定するか、HTMLソース抽出をご利用ください。`,
+      error: `${validatedTarget.hostname} が Cloudflare Managed Challenge (${res.status}) を返しました。接続設定から FlareSolverr を指定してご利用ください。`,
     };
   }
 
