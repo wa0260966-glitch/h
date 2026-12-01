@@ -112,7 +112,10 @@ function triggerHttpFileDownload(fileUrl: string, filename: string): void {
   }, 5000);
 }
 
-export function useDownloadManager(buildHeaders: () => Record<string, string>) {
+export function useDownloadManager(
+  buildHeaders: () => Record<string, string>,
+  enabled = true,
+) {
   const [queue, setQueue] = useState<DownloadQueueItem[]>([]);
   const [history, setHistory] = useState<DownloadHistoryItem[]>(loadInitialHistory);
   const [readyFiles, setReadyFiles] = useState<Record<string, ReadyFileEntry>>({});
@@ -136,8 +139,11 @@ export function useDownloadManager(buildHeaders: () => Record<string, string>) {
   }, []);
 
   const syncServerJobs = useCallback(async () => {
+    if (!enabled) return;
     try {
-      const res = await fetch('/api/download-jobs');
+      const res = await fetch('/api/download-jobs', {
+        headers: buildHeadersRef.current(),
+      });
       if (!res.ok) return;
       const data = (await res.json()) as { ok?: boolean; jobs?: ServerJobDto[] };
       if (!data.ok || !Array.isArray(data.jobs)) return;
@@ -237,12 +243,13 @@ export function useDownloadManager(buildHeaders: () => Record<string, string>) {
     } catch {
       // Ignore transient polling error
     }
-  }, []);
+  }, [enabled]);
 
-  // Initial sync on mount
+  // Initial sync once enabled/authenticated
   useEffect(() => {
+    if (!enabled) return;
     void syncServerJobs();
-  }, [syncServerJobs]);
+  }, [enabled, syncServerJobs]);
 
   // Poll rapidly only while active/queued jobs exist
   useEffect(() => {
@@ -350,6 +357,7 @@ export function useDownloadManager(buildHeaders: () => Record<string, string>) {
       setQueue((prev) => prev.filter((item) => item.id !== id));
       void fetch(`/api/download-jobs/${encodeURIComponent(id)}`, {
         method: 'DELETE',
+        headers: buildHeadersRef.current(),
       }).then(() => syncServerJobs());
     },
     [syncServerJobs],
@@ -394,6 +402,7 @@ export function useDownloadManager(buildHeaders: () => Record<string, string>) {
     });
     void fetch(`/api/download-jobs/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+      headers: buildHeadersRef.current(),
     });
   }, []);
 
@@ -407,7 +416,10 @@ export function useDownloadManager(buildHeaders: () => Record<string, string>) {
     setSavingStates({});
     setHistory([]);
     saveHistoryToStorage([]);
-    void fetch('/api/download-jobs', { method: 'DELETE' });
+    void fetch('/api/download-jobs', {
+      method: 'DELETE',
+      headers: buildHeadersRef.current(),
+    });
   }, []);
 
   const dismissLatestReady = useCallback(() => {

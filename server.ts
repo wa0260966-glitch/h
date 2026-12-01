@@ -1,6 +1,7 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import express from 'express';
-import type { Request, Response } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,22 +14,39 @@ import {
   attachBase64Thumbnails,
   bridgeFetchBinary,
   DEFAULT_USER_AGENT,
+  fetchHkenPage,
   fetchImageAsBase64,
   fetchImagesAsBase64Batch,
   fetchTargetPage,
 } from './src/server/fetcher.ts';
 import type { FetchPageOptions } from './src/server/fetcher.ts';
+import type { ExtractedStream, ExtractedVideoDetail } from './src/types.ts';
 import {
   parseEropuruDetailFromHtml,
   parseEropuruPageFromHtml,
+  parseHkenDetailPageFromHtml,
+  parseHkenListFromHtml,
+  parseJableDetailFromHtml,
+  parseJableListFromHtml,
+  parseJableRssFromXml,
+  parseMinhDetailFromHtml,
+  parseMinhListFromHtml,
   parseMomongaDetailFromHtml,
   parseMomongaListFromHtml,
+  parseNijigazoDetailFromHtml,
+  parseNijigazoListFromHtml,
+  parseNukibooksDetailFromHtml,
+  parseNukibooksListFromHtml,
   parsePashalismDetailFromHtml,
   parsePashalismListFromHtml,
   parsePornhubDetailFromHtml,
   parsePornhubListFromHtml,
   parseTwrankDetailFromHtml,
   parseTwrankListFromHtml,
+  parseXszavDetailFromHtml,
+  parseXszavListFromHtml,
+  parseXvideosDetailFromHtml,
+  parseXvideosListFromHtml,
 } from './src/server/site_parsers.ts';
 import {
   cancelOrDeleteDownloadJob,
@@ -46,8 +64,15 @@ import {
   browseMissavViaRecombee,
   extractVideoCode,
   lookupMissavMetaViaRecombee,
+  MISSAV_CURATED_GENRES,
+  parse123avDetailFromHtml,
+  parse123avGenresFromHtml,
+  parse123avListFromHtml,
   parseJavggGenresFromHtml,
   parseJavggListFromHtml,
+  resolve123avGenreSlug,
+  resolve123avSort,
+  resolveStreamsVia123av,
   resolveStreamsViaJavgg,
   stripDisguisedPngHeader,
 } from './src/server/missav_resolver.ts';
@@ -57,7 +82,103 @@ import {
   HITOMI_REFERER,
 } from './src/server/hitomi_resolver.ts';
 
-function applyStreamHostHeaders(headers: Record<string, string>, rawUrl: string): void {
+const DEFAULT_PASSWORD_HASH =
+  'pbkdf2$10000$0f7087c41865c3fd0a1f2cc71db094c8$e36f11398ad5e3153e16e6e6d0485cf3c4c37a93f7d612c64afe8a992058a02a';
+const ACTIVE_PASSWORD_HASH =
+  (process.env.APP_PASSWORD_HASH || '').trim() || DEFAULT_PASSWORD_HASH;
+const SESSION_SECRET =
+  (process.env.SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+
+const loginAttempts = new Map<string, number[]>();
+
+function isRateLimited(ip: string): boolean {
+  const now = Date.now();
+  const recent = (loginAttempts.get(ip) ?? []).filter((ts) => now - ts < 5 * 60 * 1000);
+  loginAttempts.set(ip, recent);
+  return recent.length >= 12;
+}
+
+function recordFailedLogin(ip: string): void {
+  const now = Date.now();
+  const recent = (loginAttempts.get(ip) ?? []).filter((ts) => now - ts < 5 * 60 * 1000);
+  recent.push(now);
+  loginAttempts.set(ip, recent);
+}
+
+function verifyPasswordHash(password: string, storedHash: string): boolean {
+  const parts = storedHash.split('$');
+  if (parts.length !== 4 || parts[0] !== 'pbkdf2') return false;
+  const iterations = Number.parseInt(parts[1], 10);
+  const saltHex = parts[2];
+  const expectedHex = parts[3];
+  if (!Number.isFinite(iterations) || iterations < 1000 || !saltHex || !expectedHex) return false;
+  try {
+    const derived = crypto.pbkdf2Sync(password, Buffer.from(saltHex, 'hex'), iterations, 32, 'sha256');
+    const expected = Buffer.from(expectedHex, 'hex');
+    return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+function issueAuthToken(): string {
+  const exp = Date.now() + 7 * 24 * 60 * 60 * 1000;
+  const nonce = crypto.randomBytes(8).toString('hex');
+  const payload = Buffer.from(JSON.stringify({ exp, nonce }), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyAuthToken(token: string): boolean {
+  const dot = token.indexOf('.');
+  if (dot <= 0) return false;
+  const payload = token.slice(0, dot);
+  const sig = token.slice(dot + 1);
+  if (!payload || !sig) return false;
+  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  try {
+    const a = Buffer.from(sig, 'utf8');
+    const b = Buffer.from(expectedSig, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as { exp?: number };
+    return typeof parsed.exp === 'number' && parsed.exp > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+function extractTokenFromReq(req: Request): string {
+  const auth = req.header('authorization') ?? '';
+  if (auth.toLowerCase().startsWith('bearer ')) {
+    return auth.slice(7).trim();
+  }
+  const cookieHeader = req.header('cookie') ?? '';
+  const m = cookieHeader.match(/(?:^|;\s*)mist_session=([^;]+)/);
+  return m ? decodeURIComponent(m[1]) : '';
+}
+
+function requireAuth(req: Request, res: Response, next: NextFunction): void {
+  const token = extractTokenFromReq(req);
+  if (!token || !verifyAuthToken(token)) {
+    res.status(401).json({ ok: false, error: '認証が必要です' });
+    return;
+  }
+  next();
+}
+
+function applyStreamHostHeaders(headers: Record<string, string>, rawUrl: string, explicitReferer?: string): void {
+  try {
+    if (explicitReferer) {
+      const refUrl = new URL(explicitReferer);
+      if (refUrl.protocol === 'http:' || refUrl.protocol === 'https:') {
+        headers.Referer = `${refUrl.origin}/`;
+        headers.Origin = refUrl.origin;
+        return;
+      }
+    }
+  } catch {
+    // fallback to host detection
+  }
   try {
     const targetHost = new URL(rawUrl).hostname.toLowerCase();
     if (
@@ -70,6 +191,18 @@ function applyStreamHostHeaders(headers: Record<string, string>, rawUrl: string)
     } else if (targetHost.includes('missav')) {
       headers.Referer = 'https://missav.ws/';
       headers.Origin = 'https://missav.ws';
+    } else if (targetHost.includes('xvideos')) {
+      headers.Referer = 'https://www.xvideos.com/';
+      headers.Origin = 'https://www.xvideos.com';
+    } else if (targetHost.includes('jable.tv')) {
+      headers.Referer = 'https://jable.tv/';
+      headers.Origin = 'https://jable.tv';
+    } else if (targetHost.includes('xsz-av.com')) {
+      headers.Referer = 'https://jp.xsz-av.com/';
+      headers.Origin = 'https://jp.xsz-av.com';
+    } else if (targetHost.includes('niji-gazo.com')) {
+      headers.Referer = 'https://niji-gazo.com/';
+      headers.Origin = 'https://niji-gazo.com';
     } else if (
       targetHost.includes('f4splay') ||
       targetHost.includes('f4stream') ||
@@ -83,7 +216,16 @@ function applyStreamHostHeaders(headers: Record<string, string>, rawUrl: string)
     } else if (targetHost.includes('earnvid') || targetHost.includes('streamhg')) {
       headers.Referer = `https://${targetHost}/`;
       headers.Origin = `https://${targetHost}`;
-    } else if (targetHost.includes('sadie-shop') || targetHost.includes('skylar-shop')) {
+    } else if (
+      targetHost.includes('sadie-shop') ||
+      targetHost.includes('skylar-shop') ||
+      targetHost.includes('wildfreespirit') ||
+      targetHost.includes('deepfreespace') ||
+      targetHost.includes('parker-shop') ||
+      targetHost.includes('hannah-store') ||
+      targetHost.includes('strongtrueheart') ||
+      /\/oo\d+\//i.test(rawUrl)
+    ) {
       headers.Referer = 'https://sadie-shop.site/';
       headers.Origin = 'https://sadie-shop.site';
     }
@@ -145,7 +287,8 @@ function readFetcherOptions(req: Request): FetchPageOptions {
   return { flareSolverrUrl, cookie, userAgent };
 }
 
-function rewriteM3u8Manifest(manifestText: string, baseUrl: string): string {
+function rewriteM3u8Manifest(manifestText: string, baseUrl: string, explicitReferer?: string): string {
+  const refSuffix = explicitReferer ? `&ref=${encodeURIComponent(explicitReferer)}` : '';
   const toProxyUrl = (rawRef: string, isAttributeUri = false): string => {
     try {
       const abs = new URL(rawRef.trim(), baseUrl).toString();
@@ -155,7 +298,7 @@ function rewriteM3u8Manifest(manifestText: string, baseUrl: string): string {
         : lower.includes('.m3u8')
           ? '&ext=.m3u8'
           : '&ext=.ts';
-      return `/api/hls-proxy?url=${encodeURIComponent(abs)}${extHint}`;
+      return `/api/hls-proxy?url=${encodeURIComponent(abs)}${extHint}${refSuffix}`;
     } catch {
       return rawRef;
     }
@@ -202,12 +345,70 @@ async function startServer() {
     });
   });
 
+  app.post('/api/auth/login', (req: Request, res: Response) => {
+    const ip = req.ip || 'unknown';
+    if (isRateLimited(ip)) {
+      res.status(429).json({ ok: false, error: '試行回数が上限に達しました。しばらくしてからお試しください。' });
+      return;
+    }
+    const password = typeof (req.body as { password?: unknown })?.password === 'string'
+      ? (req.body as { password: string }).password
+      : '';
+    if (!password || !verifyPasswordHash(password, ACTIVE_PASSWORD_HASH)) {
+      recordFailedLogin(ip);
+      res.status(401).json({ ok: false, error: 'パスワードが正しくありません。' });
+      return;
+    }
+    const token = issueAuthToken();
+    res.setHeader(
+      'Set-Cookie',
+      `mist_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800`,
+    );
+    res.json({ ok: true, token });
+  });
+
+  app.get('/api/auth/verify', (req: Request, res: Response) => {
+    const token = extractTokenFromReq(req);
+    const valid = Boolean(token && verifyAuthToken(token));
+    if (!valid) {
+      res.status(401).json({ ok: false });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  // Protect media/extraction API routes server-side while keeping binary proxy elements & health/auth routes accessible
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    if (
+      req.path === '/health' ||
+      req.path.startsWith('/auth/') ||
+      req.path === '/hls-proxy' ||
+      req.path === '/image-proxy' ||
+      /^\/download-jobs\/[^/]+\/file$/.test(req.path)
+    ) {
+      next();
+      return;
+    }
+    requireAuth(req, res, next);
+  });
+
   app.get('/api/genres', async (req: Request, res: Response) => {
     try {
       const opts = readFetcherOptions(req);
       const result = await fetchTargetPage('https://njavtv.com/ja/genres', opts);
 
       if (!result.ok) {
+        const avRes = await fetchTargetPage('https://123av.com/ja/genres', {
+          ...opts,
+          allowedHosts: ['123av.com', 'www.123av.com'],
+        });
+        if (avRes.ok) {
+          const genres = parse123avGenresFromHtml(avRes.html);
+          if (genres.length > 0) {
+            res.json({ ok: true, viaFlareSolverr: false, genres });
+            return;
+          }
+        }
         const javggRes = await fetchTargetPage('https://javgg.net/jav/', {
           ...opts,
           allowedHosts: ['javgg.net', 'www.javgg.net'],
@@ -217,12 +418,7 @@ async function startServer() {
           res.json({ ok: true, viaFlareSolverr: false, genres });
           return;
         }
-        res.status(200).json({
-          ok: false,
-          cloudflareBlocked: result.cloudflareBlocked,
-          error: result.error,
-          targetUrl: 'https://njavtv.com/ja/genres',
-        });
+        res.json({ ok: true, viaFlareSolverr: false, genres: MISSAV_CURATED_GENRES });
         return;
       }
 
@@ -257,6 +453,35 @@ async function startServer() {
       const result = await fetchTargetPage(target.toString(), opts);
 
       if (!result.ok) {
+        const avSlug = resolve123avGenreSlug(slug);
+        const avUrl = new URL(`https://123av.com/ja/genres/${encodeURIComponent(avSlug)}`);
+        if (page > 1) avUrl.searchParams.set('page', String(page));
+        const avSort = resolve123avSort(sort);
+        if (avSort && /^[a-zA-Z0-9_-]{1,32}$/.test(avSort)) {
+          avUrl.searchParams.set('sort', avSort);
+        }
+        const avRes = await fetchTargetPage(avUrl.toString(), {
+          ...opts,
+          allowedHosts: ['123av.com', 'www.123av.com'],
+        });
+        if (avRes.ok) {
+          const parsedAv = parse123avListFromHtml(avRes.html, page);
+          if (parsedAv.videos.length > 0) {
+            const videosWithBase64 = await attachBase64Thumbnails(
+              parsedAv.videos,
+              8,
+              'https://123av.com/',
+            );
+            res.json({
+              ok: true,
+              slug,
+              viaFlareSolverr: false,
+              videos: videosWithBase64,
+              pagination: parsedAv.pagination,
+            });
+            return;
+          }
+        }
         const javggUrl =
           page > 1
             ? `https://javgg.net/genre/${encodeURIComponent(slug)}/page/${page}/`
@@ -278,6 +503,27 @@ async function startServer() {
             viaFlareSolverr: false,
             videos: videosWithBase64,
             pagination: parsedFallback.pagination,
+          });
+          return;
+        }
+        const recombeeGenre = await browseMissavViaRecombee({
+          mode: 'genre',
+          slug,
+          page,
+          sort,
+        });
+        if (recombeeGenre.videos.length > 0) {
+          const videosWithBase64 = await attachBase64Thumbnails(
+            recombeeGenre.videos,
+            8,
+            'https://missav.ws/',
+          );
+          res.json({
+            ok: true,
+            slug,
+            viaFlareSolverr: false,
+            videos: videosWithBase64,
+            pagination: recombeeGenre.pagination,
           });
           return;
         }
@@ -330,6 +576,31 @@ async function startServer() {
       const result = await fetchTargetPage(target.toString(), opts);
 
       if (!result.ok) {
+        const avSearchUrl = new URL('https://123av.com/ja/search');
+        avSearchUrl.searchParams.set('keyword', query);
+        if (page > 1) avSearchUrl.searchParams.set('page', String(page));
+        const avRes = await fetchTargetPage(avSearchUrl.toString(), {
+          ...opts,
+          allowedHosts: ['123av.com', 'www.123av.com'],
+        });
+        if (avRes.ok) {
+          const parsedAv = parse123avListFromHtml(avRes.html, page);
+          if (parsedAv.videos.length > 0) {
+            const videosWithBase64 = await attachBase64Thumbnails(
+              parsedAv.videos,
+              8,
+              'https://123av.com/',
+            );
+            res.json({
+              ok: true,
+              query,
+              viaFlareSolverr: false,
+              videos: videosWithBase64,
+              pagination: parsedAv.pagination,
+            });
+            return;
+          }
+        }
         const javggSearchUrl =
           page > 1
             ? `https://javgg.net/page/${page}/?s=${encodeURIComponent(query)}`
@@ -993,6 +1264,660 @@ async function startServer() {
     }
   });
 
+  // 8. NukiBooks (https://nukibooks.com/) — Base64 manga reader
+  app.get('/api/sites/nukibooks/list', async (req: Request, res: Response) => {
+    try {
+      const category = String(req.query.category ?? '').trim();
+      const sortType = String(req.query.type ?? '').trim();
+      const q = String(req.query.q ?? '').trim();
+      const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+
+      let targetUrl = 'https://nukibooks.com/';
+      if (q) {
+        const u = new URL('https://nukibooks.com/articles/search');
+        u.searchParams.set('keyword', q);
+        if (page > 1) u.searchParams.set('page', String(page));
+        targetUrl = u.toString();
+      } else if (category === 'trend') {
+        targetUrl = 'https://nukibooks.com/articles/trend';
+      } else if (category === 'rank') {
+        targetUrl = 'https://nukibooks.com/articles/rank';
+      } else if (/^[124]$/.test(category)) {
+        const u = new URL(`https://nukibooks.com/categories/${category}`);
+        if (sortType === 'popular') u.searchParams.set('type', 'popular');
+        if (page > 1) u.searchParams.set('page', String(page));
+        targetUrl = u.toString();
+      }
+
+      const opts = readFetcherOptions(req);
+      const result = await fetchTargetPage(targetUrl, {
+        ...opts,
+        allowedHosts: ['nukibooks.com', 'www.nukibooks.com'],
+      });
+
+      if (!result.ok) {
+        res.status(200).json({
+          ok: false,
+          cloudflareBlocked: result.cloudflareBlocked,
+          error: result.error,
+          targetUrl,
+        });
+        return;
+      }
+
+      const parsed = parseNukibooksListFromHtml(result.html, page);
+      const itemsWithBase64 = await attachBase64Thumbnails(
+        parsed.items,
+        10,
+        'https://nukibooks.com/',
+      );
+
+      res.json({
+        ok: true,
+        items: itemsWithBase64,
+        pagination: parsed.pagination,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'NukiBooks の取得に失敗しました',
+      });
+    }
+  });
+
+  app.get('/api/sites/nukibooks/detail', async (req: Request, res: Response) => {
+    try {
+      const rawUrl = String(req.query.url ?? '').trim();
+      const rawId = String(req.query.id ?? '').trim();
+      const target = rawUrl || (/^\d+$/.test(rawId) ? `https://nukibooks.com/articles/${rawId}` : '');
+      if (!target) {
+        res.status(400).json({ ok: false, error: '作品ページ URL または ID を指定してください' });
+        return;
+      }
+
+      const validated = await validateExternalUrl(target, {
+        allowedHosts: ['nukibooks.com', 'www.nukibooks.com'],
+        requireHttps: true,
+      });
+
+      const opts = readFetcherOptions(req);
+      const result = await fetchTargetPage(validated.toString(), {
+        ...opts,
+        allowedHosts: ['nukibooks.com', 'www.nukibooks.com'],
+      });
+
+      if (!result.ok) {
+        res.status(200).json({
+          ok: false,
+          cloudflareBlocked: result.cloudflareBlocked,
+          error: result.error,
+          targetUrl: validated.toString(),
+        });
+        return;
+      }
+
+      const detail = parseNukibooksDetailFromHtml(result.html, result.finalUrl);
+      const initialImages = await fetchImagesAsBase64Batch(
+        detail.pageUrls.slice(0, 18),
+        'https://nukibooks.com/',
+        8,
+      );
+
+      res.json({
+        ok: true,
+        manga: {
+          ...detail,
+          referer: 'https://nukibooks.com/',
+          initialImages,
+        },
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'NukiBooks 作品の解析に失敗しました',
+      });
+    }
+  });
+
+  // 9. XVideos (https://www.xvideos.com/)
+  app.get('/api/sites/xvideos/list', async (req: Request, res: Response) => {
+    try {
+      const q = String(req.query.q ?? '').trim();
+      const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+
+      let targetUrl = page > 1 ? `https://www.xvideos.com/new/${page}` : 'https://www.xvideos.com/';
+      if (q) {
+        const u = new URL('https://www.xvideos.com/');
+        u.searchParams.set('k', q);
+        if (page > 1) u.searchParams.set('p', String(page - 1));
+        targetUrl = u.toString();
+      }
+
+      const opts = readFetcherOptions(req);
+      const result = await fetchTargetPage(targetUrl, {
+        ...opts,
+        allowedHosts: ['www.xvideos.com', 'xvideos.com'],
+      });
+
+      if (!result.ok) {
+        res.status(200).json({
+          ok: false,
+          cloudflareBlocked: result.cloudflareBlocked,
+          error: result.error,
+          targetUrl,
+        });
+        return;
+      }
+
+      const parsed = parseXvideosListFromHtml(result.html, page);
+      const videosWithB64 = await attachBase64Thumbnails(parsed.videos, 8, 'https://www.xvideos.com/');
+      res.json({
+        ok: true,
+        videos: videosWithB64,
+        pagination: parsed.pagination,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'XVideos の取得に失敗しました',
+      });
+    }
+  });
+
+  // 10. Jable.tv (https://jable.tv/latest-updates/?lang=jp)
+  app.get('/api/sites/jable/list', async (req: Request, res: Response) => {
+    try {
+      const q = String(req.query.q ?? '').trim();
+      const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+
+      let targetUrl =
+        page > 1
+          ? `https://jable.tv/latest-updates/${page}/?lang=jp`
+          : 'https://jable.tv/latest-updates/?lang=jp';
+      if (q) {
+        targetUrl =
+          page > 1
+            ? `https://jable.tv/search/${encodeURIComponent(q)}/${page}/?lang=jp`
+            : `https://jable.tv/search/${encodeURIComponent(q)}/?lang=jp`;
+      }
+
+      const opts = readFetcherOptions(req);
+      const hasSolver = Boolean(opts.flareSolverrUrl?.trim() || process.env.FLARESOLVERR_URL?.trim());
+      if (hasSolver) {
+        const result = await fetchTargetPage(targetUrl, {
+          ...opts,
+          allowedHosts: ['jable.tv', 'www.jable.tv'],
+        });
+        if (result.ok) {
+          const parsed = parseJableListFromHtml(result.html, page);
+          const videosWithB64 = await attachBase64Thumbnails(parsed.videos, 8, 'https://jable.tv/');
+          res.json({
+            ok: true,
+            viaFlareSolverr: true,
+            videos: videosWithB64,
+            pagination: parsed.pagination,
+          });
+          return;
+        }
+      }
+
+      // Direct RSS fallback (works without CF challenge)
+      const rssRes = await bridgeFetchBinary('https://jable.tv/rss/', {
+        'User-Agent': opts.userAgent?.trim() || DEFAULT_USER_AGENT,
+        Accept: 'application/rss+xml,application/xml,text/xml,*/*',
+      });
+      if (rssRes.ok) {
+        const parsedRss = parseJableRssFromXml(rssRes.buffer.toString('utf8'), page);
+        const filtered = q
+          ? parsedRss.videos.filter(
+              (v) =>
+                v.title.toLowerCase().includes(q.toLowerCase()) ||
+                v.code.toLowerCase().includes(q.toLowerCase()),
+            )
+          : parsedRss.videos;
+        const videosWithB64 = await attachBase64Thumbnails(filtered, 8, 'https://jable.tv/');
+        res.json({
+          ok: true,
+          viaFlareSolverr: false,
+          viaRssFallback: true,
+          videos: videosWithB64,
+          pagination: parsedRss.pagination,
+        });
+        return;
+      }
+
+      res.status(200).json({
+        ok: false,
+        cloudflareBlocked: true,
+        error: 'jable.tv の取得に失敗しました',
+        targetUrl,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Jable.tv の取得に失敗しました',
+      });
+    }
+  });
+
+  // 11. jp.xsz-av.com
+  app.get('/api/sites/xszav/list', async (req: Request, res: Response) => {
+    try {
+      const q = String(req.query.q ?? '').trim();
+      const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+
+      let targetUrl =
+        page > 1 ? `https://jp.xsz-av.com/page/${page}/` : 'https://jp.xsz-av.com/';
+      if (q) {
+        const u = new URL(page > 1 ? `https://jp.xsz-av.com/page/${page}/` : 'https://jp.xsz-av.com/');
+        u.searchParams.set('s', q);
+        targetUrl = u.toString();
+      }
+
+      const opts = readFetcherOptions(req);
+      const hasSolver = Boolean(opts.flareSolverrUrl?.trim() || process.env.FLARESOLVERR_URL?.trim());
+      const directRes = hasSolver
+        ? await fetchTargetPage(targetUrl, {
+            ...opts,
+            allowedHosts: ['jp.xsz-av.com', 'xsz-av.com', 'www.xsz-av.com'],
+          })
+        : await fetchTargetPage(targetUrl, {
+            ...opts,
+            allowedHosts: ['jp.xsz-av.com', 'xsz-av.com', 'www.xsz-av.com'],
+          });
+
+      if (directRes.ok) {
+        const parsed = parseXszavListFromHtml(directRes.html, page);
+        if (parsed.videos.length > 0) {
+          const videosWithB64 = await attachBase64Thumbnails(parsed.videos, 8, 'https://jp.xsz-av.com/');
+          res.json({
+            ok: true,
+            viaFlareSolverr: directRes.viaFlareSolverr,
+            videos: videosWithB64,
+            pagination: parsed.pagination,
+          });
+          return;
+        }
+      }
+
+      // Automatic fallback to 123av uncensored / search when CF blocks jp.xsz-av.com
+      const fallbackUrl = q
+        ? `https://123av.com/ja/search?keyword=${encodeURIComponent(q)}${page > 1 ? `&page=${page}` : ''}`
+        : `https://123av.com/ja/uncensored${page > 1 ? `?page=${page}` : ''}`;
+      const avRes = await fetchTargetPage(fallbackUrl, {
+        ...opts,
+        allowedHosts: ['123av.com', 'www.123av.com'],
+      });
+      if (avRes.ok) {
+        const parsedAv = parse123avListFromHtml(avRes.html, page);
+        const videosWithB64 = await attachBase64Thumbnails(parsedAv.videos, 8, 'https://123av.com/');
+        res.json({
+          ok: true,
+          viaFallback: true,
+          videos: videosWithB64,
+          pagination: parsedAv.pagination,
+        });
+        return;
+      }
+
+      res.status(200).json({
+        ok: false,
+        cloudflareBlocked: directRes.cloudflareBlocked,
+        error: directRes.error || 'jp.xsz-av.com の取得に失敗しました',
+        targetUrl,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'XSZ-AV の取得に失敗しました',
+      });
+    }
+  });
+
+  // 12. 虹画像 (https://niji-gazo.com/) — Hybrid Stream + Base64 Gallery
+  app.get('/api/sites/nijigazo/list', async (req: Request, res: Response) => {
+    try {
+      const q = String(req.query.q ?? '').trim();
+      const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+
+      let targetUrl =
+        page > 1 ? `https://niji-gazo.com/page/${page}/` : 'https://niji-gazo.com/';
+      if (q) {
+        const u = new URL(page > 1 ? `https://niji-gazo.com/page/${page}/` : 'https://niji-gazo.com/');
+        u.searchParams.set('s', q);
+        targetUrl = u.toString();
+      }
+
+      const opts = readFetcherOptions(req);
+      const result = await fetchTargetPage(targetUrl, {
+        ...opts,
+        allowedHosts: ['niji-gazo.com', 'www.niji-gazo.com'],
+      });
+
+      if (result.ok) {
+        const parsed = parseNijigazoListFromHtml(result.html, page);
+        const itemsWithB64 = await attachBase64Thumbnails(parsed.items, 8, 'https://niji-gazo.com/');
+        res.json({
+          ok: true,
+          viaFlareSolverr: result.viaFlareSolverr,
+          items: itemsWithB64,
+          pagination: parsed.pagination,
+        });
+        return;
+      }
+
+      res.status(200).json({
+        ok: false,
+        cloudflareBlocked: result.cloudflareBlocked,
+        error: result.error,
+        targetUrl,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : '虹画像の取得に失敗しました',
+      });
+    }
+  });
+
+  app.get('/api/sites/nijigazo/detail', async (req: Request, res: Response) => {
+    try {
+      const rawUrl = String(req.query.url ?? '').trim();
+      if (!rawUrl) {
+        res.status(400).json({ ok: false, error: '記事 URL を指定してください' });
+        return;
+      }
+      const validated = await validateExternalUrl(rawUrl, {
+        allowedHosts: ['niji-gazo.com', 'www.niji-gazo.com'],
+        requireHttps: true,
+      });
+      const opts = readFetcherOptions(req);
+      const result = await fetchTargetPage(validated.toString(), {
+        ...opts,
+        allowedHosts: ['niji-gazo.com', 'www.niji-gazo.com'],
+      });
+
+      if (!result.ok) {
+        res.status(200).json({
+          ok: false,
+          cloudflareBlocked: result.cloudflareBlocked,
+          error: result.error,
+          targetUrl: validated.toString(),
+        });
+        return;
+      }
+
+      const detail = parseNijigazoDetailFromHtml(result.html, result.finalUrl);
+      if (detail.video.poster) {
+        const posterB64 = await fetchImageAsBase64(detail.video.poster, 'https://niji-gazo.com/');
+        if (posterB64) detail.video.poster = posterB64;
+      }
+      const initialImages = await fetchImagesAsBase64Batch(
+        detail.manga.pageUrls.slice(0, 18),
+        'https://niji-gazo.com/',
+        8,
+      );
+
+      res.json({
+        ok: true,
+        mode: detail.mode,
+        video: detail.video,
+        manga: {
+          ...detail.manga,
+          referer: 'https://niji-gazo.com/',
+          initialImages,
+        },
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : '虹画像ページの解析に失敗しました',
+      });
+    }
+  });
+
+  // 13. エチケン (https://www.h-ken.net/txt/) — Novels + Base64 images
+  app.get('/api/sites/hken/list', async (req: Request, res: Response) => {
+    try {
+      const mode = String(req.query.mode ?? 'new').trim();
+      const q = String(req.query.q ?? '').trim();
+      const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+      const opts = readFetcherOptions(req);
+
+      let result;
+      if (q) {
+        const form = new URLSearchParams({
+          searchTitle: q,
+          searchStart: String(page),
+          searchMatchTitle: 'and',
+        });
+        result = await fetchHkenPage('https://www.h-ken.net/txt/search/', {
+          ...opts,
+          method: 'POST',
+          body: form.toString(),
+        });
+      } else {
+        let targetUrl = 'https://www.h-ken.net/txt/';
+        if (mode === 'ranking') targetUrl = 'https://www.h-ken.net/txt/ranking/';
+        else if (mode === 'yesterday') targetUrl = 'https://www.h-ken.net/txt/ranking/score/yesterday/';
+        result = await fetchHkenPage(targetUrl, opts);
+      }
+
+      if (!result.ok) {
+        res.status(200).json({
+          ok: false,
+          error: result.error || 'エチケンの取得に失敗しました',
+          targetUrl: result.finalUrl,
+        });
+        return;
+      }
+
+      const parsed = parseHkenListFromHtml(result.html, page);
+      for (const item of parsed.items) {
+        if (item.thumbnail) {
+          const b64 = await fetchImageAsBase64(item.thumbnail, 'https://www.h-ken.net/');
+          if (b64) item.thumbnail = b64;
+        }
+      }
+      res.json({
+        ok: true,
+        items: parsed.items,
+        pagination: parsed.pagination,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'エチケンの取得に失敗しました',
+      });
+    }
+  });
+
+  app.get('/api/sites/hken/detail', async (req: Request, res: Response) => {
+    try {
+      const rawUrl = String(req.query.url ?? '').trim();
+      const rawId = String(req.query.id ?? '').trim();
+      const target =
+        rawUrl ||
+        (/^\d+$/.test(rawId) ? `https://www.h-ken.net/txt/contents/${rawId}/` : '');
+      if (!target) {
+        res.status(400).json({ ok: false, error: '作品 URL または ID を指定してください' });
+        return;
+      }
+
+      const validated = await validateExternalUrl(target, {
+        allowedHosts: ['www.h-ken.net', 'h-ken.net'],
+        requireHttps: true,
+      });
+      const opts = readFetcherOptions(req);
+      const firstPage = await fetchHkenPage(validated.toString(), opts);
+      if (!firstPage.ok) {
+        res.status(200).json({
+          ok: false,
+          error: firstPage.error || '小説ページの取得に失敗しました',
+          targetUrl: validated.toString(),
+        });
+        return;
+      }
+
+      const parsed = parseHkenDetailPageFromHtml(firstPage.html, firstPage.finalUrl);
+      const allBlocks = [...parsed.blocks];
+      const maxPagesToFetch = Math.min(parsed.maxPage, 8);
+      for (let p = 2; p <= maxPagesToFetch; p++) {
+        const nextUrl = `https://www.h-ken.net/txt/contents/${parsed.id}/page_${p}/`;
+        const nextPage = await fetchHkenPage(nextUrl, opts);
+        if (!nextPage.ok) break;
+        const nextParsed = parseHkenDetailPageFromHtml(nextPage.html, nextUrl);
+        allBlocks.push(...nextParsed.blocks);
+      }
+
+      // Convert any body images to Base64
+      const imgUrls = allBlocks
+        .filter((b) => b.type === 'image' && b.url)
+        .map((b) => b.url!);
+      if (imgUrls.length > 0) {
+        const b64List = await fetchImagesAsBase64Batch(imgUrls, 'https://www.h-ken.net/', 6);
+        const map = new Map(b64List.map((r) => [r.url, r.base64]));
+        for (const blk of allBlocks) {
+          if (blk.type === 'image' && blk.url) {
+            const b64 = map.get(blk.url);
+            if (b64) blk.base64 = b64;
+          }
+        }
+      }
+
+      res.json({
+        ok: true,
+        novel: {
+          id: parsed.id,
+          site: 'hken' as const,
+          title: parsed.title,
+          author: parsed.author,
+          category: parsed.category,
+          url: parsed.url,
+          tags: parsed.tags,
+          blocks: allBlocks,
+        },
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'エチケン作品の解析に失敗しました',
+      });
+    }
+  });
+
+  // 14. みんなのエッチ体験 (https://min-h.com/) — Stories + Base64 images
+  app.get('/api/sites/minh/list', async (req: Request, res: Response) => {
+    try {
+      const category = String(req.query.category ?? '').trim();
+      const q = String(req.query.q ?? '').trim();
+      const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+
+      let targetUrl = page > 1 ? `https://min-h.com/page/${page}/` : 'https://min-h.com/';
+      if (q) {
+        const u = new URL(page > 1 ? `https://min-h.com/page/${page}/` : 'https://min-h.com/');
+        u.searchParams.set('s', q);
+        targetUrl = u.toString();
+      } else if (category && /^[a-zA-Z0-9_/-]{1,80}$/.test(category)) {
+        const cleanCat = category.replace(/^\/+|\/+$/g, '');
+        targetUrl =
+          page > 1
+            ? `https://min-h.com/category/${cleanCat}/page/${page}/`
+            : `https://min-h.com/category/${cleanCat}/`;
+      }
+
+      const opts = readFetcherOptions(req);
+      const result = await fetchTargetPage(targetUrl, {
+        ...opts,
+        allowedHosts: ['min-h.com', 'www.min-h.com'],
+      });
+
+      if (!result.ok) {
+        res.status(200).json({
+          ok: false,
+          cloudflareBlocked: result.cloudflareBlocked,
+          error: result.error,
+          targetUrl,
+        });
+        return;
+      }
+
+      const parsed = parseMinhListFromHtml(result.html, page);
+      for (const item of parsed.items) {
+        if (item.thumbnail) {
+          const b64 = await fetchImageAsBase64(item.thumbnail, 'https://min-h.com/');
+          if (b64) item.thumbnail = b64;
+        }
+      }
+
+      res.json({
+        ok: true,
+        items: parsed.items,
+        pagination: parsed.pagination,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'min-h.com の取得に失敗しました',
+      });
+    }
+  });
+
+  app.get('/api/sites/minh/detail', async (req: Request, res: Response) => {
+    try {
+      const rawUrl = String(req.query.url ?? '').trim();
+      if (!rawUrl) {
+        res.status(400).json({ ok: false, error: '記事 URL を指定してください' });
+        return;
+      }
+      const validated = await validateExternalUrl(rawUrl, {
+        allowedHosts: ['min-h.com', 'www.min-h.com'],
+        requireHttps: true,
+      });
+
+      const opts = readFetcherOptions(req);
+      const result = await fetchTargetPage(validated.toString(), {
+        ...opts,
+        allowedHosts: ['min-h.com', 'www.min-h.com'],
+      });
+
+      if (!result.ok) {
+        res.status(200).json({
+          ok: false,
+          cloudflareBlocked: result.cloudflareBlocked,
+          error: result.error,
+          targetUrl: validated.toString(),
+        });
+        return;
+      }
+
+      const detail = parseMinhDetailFromHtml(result.html, result.finalUrl);
+      const imgUrls = detail.blocks
+        .filter((b) => b.type === 'image' && b.url)
+        .map((b) => b.url!);
+      if (imgUrls.length > 0) {
+        const b64List = await fetchImagesAsBase64Batch(imgUrls, 'https://min-h.com/', 6);
+        const map = new Map(b64List.map((r) => [r.url, r.base64]));
+        for (const blk of detail.blocks) {
+          if (blk.type === 'image' && blk.url) {
+            const b64 = map.get(blk.url);
+            if (b64) blk.base64 = b64;
+          }
+        }
+      }
+
+      res.json({
+        ok: true,
+        novel: detail,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : '記事の解析に失敗しました',
+      });
+    }
+  });
+
   // Batch Base64 converter for remaining manga pages
   app.post('/api/manga/pages', async (req: Request, res: Response) => {
     try {
@@ -1036,6 +1961,10 @@ async function startServer() {
         const slug = sanitizeSlug(rawSlug);
         if (site === 'missav') {
           targetUrl = `https://missav.ws/ja/${encodeURIComponent(slug)}`;
+        } else if (site === 'jable') {
+          targetUrl = `https://jable.tv/videos/${encodeURIComponent(slug)}/`;
+        } else if (site === 'xvideos') {
+          targetUrl = `https://www.xvideos.com/video.${encodeURIComponent(slug)}/video`;
         } else if (site === 'twrank') {
           targetUrl = `https://twrank.net/videos/${encodeURIComponent(slug)}`;
         } else if (site === 'pornhub') {
@@ -1062,10 +1991,12 @@ async function startServer() {
       const hasSolver = Boolean(opts.flareSolverrUrl?.trim() || process.env.FLARESOLVERR_URL?.trim());
       const isMissavTarget = site === 'missav' || targetUrl.includes('missav.');
       const isNjavTarget = site === 'njavtv' || targetUrl.includes('njavtv.');
+      const isJableTarget = site === 'jable' || targetUrl.includes('jable.tv');
+      const isXszavTarget = site === 'xszav' || targetUrl.includes('xsz-av.com');
 
-      // For MissAV without FlareSolverr, skip direct 403 wait and resolve metadata + streams cleanly
+      // Skip direct 403 wait on CF-protected sites without FlareSolverr and resolve via fallback cleanly
       const result =
-        isMissavTarget && !hasSolver
+        (isMissavTarget || isJableTarget) && !hasSolver
           ? {
               ok: false,
               status: 403,
@@ -1073,28 +2004,38 @@ async function startServer() {
               finalUrl: targetUrl,
               cloudflareBlocked: true,
               viaFlareSolverr: false,
-              error: 'missav.ws blocked',
+              error: `${new URL(targetUrl).hostname} blocked`,
             }
           : await fetchTargetPage(targetUrl, opts);
 
       if (!result.ok) {
-        if (isMissavTarget || isNjavTarget) {
-          const slugCandidate = rawSlug || targetUrl.split('/').pop() || '';
+        if (isMissavTarget || isNjavTarget || isJableTarget || isXszavTarget) {
+          const slugCandidate = rawSlug || targetUrl.split('/').filter(Boolean).pop() || '';
           const code = extractVideoCode(slugCandidate);
 
-          // Try njavtv.com directly via Python bridge first (works cleanly on local server)
+          // Try 123av.com + njavtv mirror + javgg in parallel
           const njavMirrorUrl = `https://njavtv.com/ja/${encodeURIComponent(code.toLowerCase())}`;
-          const [meta, njavMirrorRes, javggRes] = await Promise.all([
+          const [meta, avRes, njavMirrorRes, javggRes] = await Promise.all([
             lookupMissavMetaViaRecombee(slugCandidate),
+            resolveStreamsVia123av(slugCandidate, bridgeFetchText),
             isMissavTarget ? fetchTargetPage(njavMirrorUrl, opts) : Promise.resolve(null),
             resolveStreamsViaJavgg(slugCandidate, bridgeFetchText),
           ]);
 
-          const mergedStreams = [];
-          let mirrorDetail = null;
+          const mergedStreams: ExtractedStream[] = [];
+          for (const s of avRes.streams) {
+            if (!mergedStreams.some((existing) => existing.url === s.url)) {
+              mergedStreams.push(s);
+            }
+          }
+          let mirrorDetail: ExtractedVideoDetail | null = null;
           if (njavMirrorRes && njavMirrorRes.ok) {
             mirrorDetail = extractStreamsFromHtml(njavMirrorRes.html, njavMirrorRes.finalUrl);
-            mergedStreams.push(...mirrorDetail.streams);
+            for (const s of mirrorDetail.streams) {
+              if (!mergedStreams.some((existing) => existing.url === s.url)) {
+                mergedStreams.push(s);
+              }
+            }
           }
           for (const s of javggRes.streams) {
             if (!mergedStreams.some((existing) => existing.url === s.url)) {
@@ -1103,13 +2044,16 @@ async function startServer() {
           }
 
           if (mergedStreams.length > 0) {
+            const avDetail = avRes.detailFrom123av;
             let poster =
               meta?.poster ||
+              avDetail.poster ||
               mirrorDetail?.poster ||
               javggRes.detailFromJavgg.poster ||
               '';
             if (poster) {
-              const posterB64 = await fetchImageAsBase64(poster, 'https://missav.ws/');
+              const posterRef = poster.includes('123av.') ? 'https://123av.com/' : 'https://missav.ws/';
+              const posterB64 = await fetchImageAsBase64(poster, posterRef);
               if (posterB64) poster = posterB64;
             }
             res.json({
@@ -1121,22 +2065,29 @@ async function startServer() {
                 code,
                 title:
                   meta?.title ||
+                  avDetail.title ||
                   mirrorDetail?.title ||
                   javggRes.detailFromJavgg.title ||
                   code,
                 poster,
-                duration: meta?.duration || mirrorDetail?.duration || '',
-                releaseDate: meta?.releaseDate || mirrorDetail?.releaseDate || '',
+                duration: meta?.duration || avDetail.duration || mirrorDetail?.duration || '',
+                releaseDate: meta?.releaseDate || avDetail.releaseDate || mirrorDetail?.releaseDate || '',
                 actresses:
-                  (meta?.actresses?.length ? meta.actresses : mirrorDetail?.actresses) ?? [],
+                  (meta?.actresses?.length
+                    ? meta.actresses
+                    : avDetail.actresses?.length
+                      ? avDetail.actresses
+                      : mirrorDetail?.actresses) ?? [],
                 genres:
                   (meta?.genres?.length
                     ? meta.genres
-                    : mirrorDetail?.genres?.length
-                      ? mirrorDetail.genres
-                      : javggRes.detailFromJavgg.genres) ?? [],
-                maker: meta?.maker || mirrorDetail?.maker || '',
-                description: mirrorDetail?.description || '',
+                    : avDetail.genres?.length
+                      ? avDetail.genres
+                      : mirrorDetail?.genres?.length
+                        ? mirrorDetail.genres
+                        : javggRes.detailFromJavgg.genres) ?? [],
+                maker: meta?.maker || avDetail.maker || mirrorDetail?.maker || '',
+                description: avDetail.description || mirrorDetail?.description || '',
                 sourceUrl: targetUrl,
                 streams: mergedStreams,
               },
@@ -1161,7 +2112,22 @@ async function startServer() {
       const finalHost = new URL(result.finalUrl).hostname.toLowerCase();
       let detail;
       let imgReferer = 'https://njavtv.com/';
-      if (finalHost.includes('twrank.net')) {
+      if (finalHost.includes('123av.')) {
+        detail = await parse123avDetailFromHtml(result.html, result.finalUrl, bridgeFetchText);
+        imgReferer = 'https://123av.com/';
+      } else if (finalHost.includes('xvideos.com')) {
+        detail = parseXvideosDetailFromHtml(result.html, result.finalUrl);
+        imgReferer = 'https://www.xvideos.com/';
+      } else if (finalHost.includes('jable.tv')) {
+        detail = parseJableDetailFromHtml(result.html, result.finalUrl);
+        imgReferer = 'https://jable.tv/';
+      } else if (finalHost.includes('xsz-av.com')) {
+        detail = parseXszavDetailFromHtml(result.html, result.finalUrl);
+        imgReferer = 'https://jp.xsz-av.com/';
+      } else if (finalHost.includes('niji-gazo.com')) {
+        detail = parseNijigazoDetailFromHtml(result.html, result.finalUrl).video;
+        imgReferer = 'https://niji-gazo.com/';
+      } else if (finalHost.includes('twrank.net')) {
         detail = parseTwrankDetailFromHtml(result.html, result.finalUrl);
         imgReferer = 'https://twrank.net/';
         if (detail.streams.length > 0) {
@@ -1279,18 +2245,28 @@ async function startServer() {
           const slugCandidate = validated.pathname.split('/').filter(Boolean).pop() || '';
           const code = extractVideoCode(slugCandidate);
           const njavMirrorUrl = `https://njavtv.com/ja/${encodeURIComponent(code.toLowerCase())}`;
-          const [meta, njavMirrorRes, javggRes] = await Promise.all([
+          const [meta, avRes, njavMirrorRes, javggRes] = await Promise.all([
             lookupMissavMetaViaRecombee(slugCandidate),
+            resolveStreamsVia123av(slugCandidate, bridgeFetchText),
             hostLower.includes('missav.')
               ? fetchTargetPage(njavMirrorUrl, opts)
               : Promise.resolve(null),
             resolveStreamsViaJavgg(slugCandidate, bridgeFetchText),
           ]);
-          const mergedStreams = [];
-          let mirrorDetail = null;
+          const mergedStreams: ExtractedStream[] = [];
+          for (const s of avRes.streams) {
+            if (!mergedStreams.some((existing) => existing.url === s.url)) {
+              mergedStreams.push(s);
+            }
+          }
+          let mirrorDetail: ExtractedVideoDetail | null = null;
           if (njavMirrorRes && njavMirrorRes.ok) {
             mirrorDetail = extractStreamsFromHtml(njavMirrorRes.html, njavMirrorRes.finalUrl);
-            mergedStreams.push(...mirrorDetail.streams);
+            for (const s of mirrorDetail.streams) {
+              if (!mergedStreams.some((existing) => existing.url === s.url)) {
+                mergedStreams.push(s);
+              }
+            }
           }
           for (const s of javggRes.streams) {
             if (!mergedStreams.some((existing) => existing.url === s.url)) {
@@ -1298,13 +2274,16 @@ async function startServer() {
             }
           }
           if (mergedStreams.length > 0) {
+            const avDetail = avRes.detailFrom123av;
             let poster =
               meta?.poster ||
+              avDetail.poster ||
               mirrorDetail?.poster ||
               javggRes.detailFromJavgg.poster ||
               '';
             if (poster) {
-              const posterB64 = await fetchImageAsBase64(poster, 'https://missav.ws/');
+              const posterRef = poster.includes('123av.') ? 'https://123av.com/' : 'https://missav.ws/';
+              const posterB64 = await fetchImageAsBase64(poster, posterRef);
               if (posterB64) poster = posterB64;
             }
             res.json({
@@ -1316,22 +2295,29 @@ async function startServer() {
                 code,
                 title:
                   meta?.title ||
+                  avDetail.title ||
                   mirrorDetail?.title ||
                   javggRes.detailFromJavgg.title ||
                   code,
                 poster,
-                duration: meta?.duration || mirrorDetail?.duration || '',
-                releaseDate: meta?.releaseDate || mirrorDetail?.releaseDate || '',
+                duration: meta?.duration || avDetail.duration || mirrorDetail?.duration || '',
+                releaseDate: meta?.releaseDate || avDetail.releaseDate || mirrorDetail?.releaseDate || '',
                 actresses:
-                  (meta?.actresses?.length ? meta.actresses : mirrorDetail?.actresses) ?? [],
+                  (meta?.actresses?.length
+                    ? meta.actresses
+                    : avDetail.actresses?.length
+                      ? avDetail.actresses
+                      : mirrorDetail?.actresses) ?? [],
                 genres:
                   (meta?.genres?.length
                     ? meta.genres
-                    : mirrorDetail?.genres?.length
-                      ? mirrorDetail.genres
-                      : javggRes.detailFromJavgg.genres) ?? [],
-                maker: meta?.maker || mirrorDetail?.maker || '',
-                description: mirrorDetail?.description || '',
+                    : avDetail.genres?.length
+                      ? avDetail.genres
+                      : mirrorDetail?.genres?.length
+                        ? mirrorDetail.genres
+                        : javggRes.detailFromJavgg.genres) ?? [],
+                maker: meta?.maker || avDetail.maker || mirrorDetail?.maker || '',
+                description: avDetail.description || mirrorDetail?.description || '',
                 sourceUrl: validated.toString(),
                 streams: mergedStreams,
               },
@@ -1354,7 +2340,10 @@ async function startServer() {
       const finalHost = new URL(result.finalUrl).hostname.toLowerCase();
       let detail;
       let imgReferer = 'https://njavtv.com/';
-      if (finalHost.includes('twrank.net')) {
+      if (finalHost.includes('123av.')) {
+        detail = await parse123avDetailFromHtml(result.html, result.finalUrl, bridgeFetchText);
+        imgReferer = 'https://123av.com/';
+      } else if (finalHost.includes('twrank.net')) {
         detail = parseTwrankDetailFromHtml(result.html, result.finalUrl);
         imgReferer = 'https://twrank.net/';
       } else if (finalHost.includes('pornhub.com')) {
@@ -1404,6 +2393,7 @@ async function startServer() {
   app.get('/api/hls-proxy', async (req: Request, res: Response) => {
     try {
       const targetRaw = String(req.query.url ?? '').trim();
+      const refRaw = String(req.query.ref ?? '').trim();
       if (!targetRaw) {
         res.status(400).send('Missing url parameter');
         return;
@@ -1414,7 +2404,7 @@ async function startServer() {
         'User-Agent': ua,
         Accept: '*/*',
       };
-      applyStreamHostHeaders(reqHeaders, targetRaw);
+      applyStreamHostHeaders(reqHeaders, targetRaw, refRaw || undefined);
       const rangeHeader = req.header('range');
       if (rangeHeader) {
         reqHeaders.Range = rangeHeader;
@@ -1448,7 +2438,7 @@ async function startServer() {
           res.status(413).send('Playlist too large');
           return;
         }
-        const rewritten = rewriteM3u8Manifest(text, upstream.finalUrl);
+        const rewritten = rewriteM3u8Manifest(text, upstream.finalUrl, refRaw || undefined);
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
         res.setHeader('Cache-Control', 'no-cache');
         res.send(rewritten);
@@ -1487,6 +2477,7 @@ async function startServer() {
   app.get('/api/hls-variants', async (req: Request, res: Response) => {
     try {
       const targetRaw = String(req.query.url ?? '').trim();
+      const refRaw = String(req.query.ref ?? '').trim();
       if (!targetRaw) {
         res.status(400).json({ ok: false, error: 'URLが指定されていません' });
         return;
@@ -1495,7 +2486,7 @@ async function startServer() {
       const validated = await validateExternalUrl(targetRaw);
       const ua = req.header('x-custom-ua') || DEFAULT_USER_AGENT;
       const variantHeaders: Record<string, string> = { 'User-Agent': ua };
-      applyStreamHostHeaders(variantHeaders, validated.toString());
+      applyStreamHostHeaders(variantHeaders, validated.toString(), refRaw || undefined);
       const upstream = await bridgeFetchBinary(
         validated.toString(),
         variantHeaders,
@@ -1714,6 +2705,13 @@ async function startServer() {
         else if (h.includes('gold-usergeneratedcontent.net') || h.includes('hitomi.la')) referer = 'https://hitomi.la/';
         else if (h.includes('pashalism')) referer = 'https://pashalism.com/';
         else if (h.includes('eropuru')) referer = 'https://www.eropuru.com/';
+        else if (h.includes('nukibooks')) referer = 'https://nukibooks.com/';
+        else if (h.includes('xvideos')) referer = 'https://www.xvideos.com/';
+        else if (h.includes('jable')) referer = 'https://jable.tv/';
+        else if (h.includes('xsz-av')) referer = 'https://jp.xsz-av.com/';
+        else if (h.includes('niji-gazo')) referer = 'https://niji-gazo.com/';
+        else if (h.includes('h-ken.net')) referer = 'https://www.h-ken.net/';
+        else if (h.includes('min-h.com')) referer = 'https://min-h.com/';
         else if (h.includes('phncdn') || h.includes('pornhub')) referer = 'https://jp.pornhub.com/';
         else if (h.includes('twimg') || h.includes('twrank')) referer = 'https://twrank.net/';
         else if (h.includes('missav')) referer = 'https://missav.ws/';

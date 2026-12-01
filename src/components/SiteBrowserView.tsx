@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  FileText,
   Film,
   FolderSearch,
   ImageIcon,
@@ -19,6 +20,7 @@ import type {
   DownloadQueueItem,
   GenreItem,
   MangaCardItem,
+  NovelCardItem,
   PaginationInfo,
   SiteId,
   VideoCardItem,
@@ -131,6 +133,20 @@ const HITOMI_CATEGORIES = [
   { value: 'artistcg', label: 'CG集' },
 ];
 
+const NUKIBOOKS_CATEGORIES = [
+  { value: '', label: 'ホーム' },
+  { value: '4', label: 'エロ漫画' },
+  { value: '2', label: '同人誌' },
+  { value: '1', label: 'アーティストCG' },
+  { value: 'trend', label: 'トレンドTOP100' },
+  { value: 'rank', label: '人気TOP100' },
+];
+
+const NUKIBOOKS_SORTS = [
+  { value: '', label: '新着順' },
+  { value: 'popular', label: '人気順' },
+];
+
 const PASHALISM_CATEGORIES = [
   { value: '', label: '新着' },
   { value: 'oppai', label: 'おっぱい' },
@@ -164,13 +180,35 @@ const EROPURU_SORTS = [
   { value: '4', label: '全期間ランキング' },
 ];
 
+const HKEN_MODES = [
+  { value: 'new', label: '新着・TOP' },
+  { value: 'ranking', label: '人気ランキング' },
+  { value: 'yesterday', label: '昨日ランキング' },
+];
+
+const MINH_CATEGORIES = [
+  { value: '', label: 'すべて' },
+  { value: 'hitoduma', label: '人妻・熟女' },
+  { value: 'hurin', label: '不倫・浮気' },
+  { value: 'chikan', label: '痴漢・露出' },
+  { value: 'jk', label: '学生・JK' },
+  { value: 'lewd', label: '淫乱・ハード' },
+];
+
 const SITE_TABS: Array<{ id: SiteId; label: string }> = [
   { id: 'missav', label: 'MissAV' },
+  { id: 'xvideos', label: 'XVideos' },
+  { id: 'jable', label: 'Jable.tv' },
+  { id: 'xszav', label: 'XSZ-AV' },
   { id: 'twrank', label: 'Twrank' },
   { id: 'momonga', label: 'momon-ga' },
   { id: 'hitomi', label: 'Hitomi.la' },
+  { id: 'nukibooks', label: 'NukiBooks' },
   { id: 'pashalism', label: 'ぱしゃりずむ' },
   { id: 'eropuru', label: 'エロプル' },
+  { id: 'nijigazo', label: '虹画像' },
+  { id: 'hken', label: 'エチケン' },
+  { id: 'minh', label: 'min-h' },
   { id: 'pornhub', label: 'Pornhub' },
   { id: 'njavtv', label: 'njavtv' },
 ];
@@ -237,6 +275,19 @@ interface SiteBrowserViewProps {
   hitomiPagination: PaginationInfo;
   loadingHitomi: boolean;
   onLoadHitomi: (opts: { category?: string; q?: string; page?: number }) => void;
+  // nukibooks
+  nukibooksCategory: string;
+  nukibooksType: string;
+  nukibooksQuery: string;
+  nukibooksItems: MangaCardItem[];
+  nukibooksPagination: PaginationInfo;
+  loadingNukibooks: boolean;
+  onLoadNukibooks: (opts: {
+    category?: string;
+    type?: string;
+    q?: string;
+    page?: number;
+  }) => void;
   // pashalism
   pashalismCategory: string;
   pashalismQuery: string;
@@ -254,7 +305,51 @@ interface SiteBrowserViewProps {
   loadingEropuru: boolean;
   onLoadEropuru: (opts: { path?: string; p?: number; s?: string }) => void;
   // Shared Base64 gallery opener
-  onOpenGallery: (site: 'momonga' | 'hitomi' | 'pashalism' | 'eropuru', item: MangaCardItem) => void;
+  onOpenGallery: (
+    site: 'momonga' | 'hitomi' | 'nukibooks' | 'pashalism' | 'eropuru',
+    item: MangaCardItem,
+  ) => void;
+  // xvideos
+  xvideosQuery: string;
+  xvideosVideos: VideoCardItem[];
+  xvideosPagination: PaginationInfo;
+  loadingXvideos: boolean;
+  onLoadXvideos: (opts: { q?: string; page?: number }) => void;
+  // jable
+  jableQuery: string;
+  jableVideos: VideoCardItem[];
+  jablePagination: PaginationInfo;
+  loadingJable: boolean;
+  onLoadJable: (opts: { q?: string; page?: number }) => void;
+  // xszav
+  xszavQuery: string;
+  xszavVideos: VideoCardItem[];
+  xszavPagination: PaginationInfo;
+  loadingXszav: boolean;
+  onLoadXszav: (opts: { q?: string; page?: number }) => void;
+  // nijigazo
+  nijigazoQuery: string;
+  nijigazoItems: MangaCardItem[];
+  nijigazoPagination: PaginationInfo;
+  loadingNijigazo: boolean;
+  onLoadNijigazo: (opts: { q?: string; page?: number }) => void;
+  onOpenNijigazo: (item: MangaCardItem) => void;
+  // hken
+  hkenMode: string;
+  hkenQuery: string;
+  hkenItems: NovelCardItem[];
+  hkenPagination: PaginationInfo;
+  loadingHken: boolean;
+  onLoadHken: (opts: { mode?: string; q?: string; page?: number }) => void;
+  // minh
+  minhCategory: string;
+  minhQuery: string;
+  minhItems: NovelCardItem[];
+  minhPagination: PaginationInfo;
+  loadingMinh: boolean;
+  onLoadMinh: (opts: { category?: string; q?: string; page?: number }) => void;
+  // Shared Novel opener
+  onOpenNovel: (site: 'hken' | 'minh', item: NovelCardItem) => void;
 }
 
 export function SiteBrowserView({
@@ -306,6 +401,13 @@ export function SiteBrowserView({
   hitomiPagination,
   loadingHitomi,
   onLoadHitomi,
+  nukibooksCategory,
+  nukibooksType,
+  nukibooksQuery,
+  nukibooksItems,
+  nukibooksPagination,
+  loadingNukibooks,
+  onLoadNukibooks,
   pashalismCategory,
   pashalismQuery,
   pashalismItems,
@@ -321,6 +423,40 @@ export function SiteBrowserView({
   loadingEropuru,
   onLoadEropuru,
   onOpenGallery,
+  xvideosQuery,
+  xvideosVideos,
+  xvideosPagination,
+  loadingXvideos,
+  onLoadXvideos,
+  jableQuery,
+  jableVideos,
+  jablePagination,
+  loadingJable,
+  onLoadJable,
+  xszavQuery,
+  xszavVideos,
+  xszavPagination,
+  loadingXszav,
+  onLoadXszav,
+  nijigazoQuery,
+  nijigazoItems,
+  nijigazoPagination,
+  loadingNijigazo,
+  onLoadNijigazo,
+  onOpenNijigazo,
+  hkenMode,
+  hkenQuery,
+  hkenItems,
+  hkenPagination,
+  loadingHken,
+  onLoadHken,
+  minhCategory,
+  minhQuery,
+  minhItems,
+  minhPagination,
+  loadingMinh,
+  onLoadMinh,
+  onOpenNovel,
 }: SiteBrowserViewProps) {
   const [genreFilter, setGenreFilter] = useState('');
   const [searchDraft, setSearchDraft] = useState('');
@@ -333,14 +469,28 @@ export function SiteBrowserView({
       else onLoadMissav({ mode: 'genres', page: 2, sort: missavSort });
     } else if (activeSite === 'njavtv') {
       if (q) onSearchNjav(q, 1, njavSort);
+    } else if (activeSite === 'xvideos') {
+      onLoadXvideos({ q, page: 1 });
+    } else if (activeSite === 'jable') {
+      onLoadJable({ q, page: 1 });
+    } else if (activeSite === 'xszav') {
+      onLoadXszav({ q, page: 1 });
     } else if (activeSite === 'pornhub') {
       onLoadPornhub({ q, sort: pornhubSort, page: 1 });
     } else if (activeSite === 'momonga') {
       onLoadMomonga({ category: momongaCategory, q, page: 1 });
     } else if (activeSite === 'hitomi') {
       onLoadHitomi({ category: hitomiCategory, q, page: 1 });
+    } else if (activeSite === 'nukibooks') {
+      onLoadNukibooks({ category: nukibooksCategory, type: nukibooksType, q, page: 1 });
     } else if (activeSite === 'pashalism') {
       onLoadPashalism({ category: pashalismCategory, q, page: 1 });
+    } else if (activeSite === 'nijigazo') {
+      onLoadNijigazo({ q, page: 1 });
+    } else if (activeSite === 'hken') {
+      onLoadHken({ mode: hkenMode, q, page: 1 });
+    } else if (activeSite === 'minh') {
+      onLoadMinh({ category: minhCategory, q, page: 1 });
     }
   };
 
@@ -510,9 +660,17 @@ export function SiteBrowserView({
                     ? '漫画・作家を検索...'
                     : activeSite === 'hitomi'
                       ? 'キーワード・タグ・ID検索 (例: 巨乳 / ntr)...'
-                      : activeSite === 'pashalism'
-                        ? 'ぱしゃりずむを検索...'
-                        : '動画を検索（キーワード・品番）...'
+                      : activeSite === 'nukibooks'
+                        ? 'NukiBooks を検索 (例: 巨乳 / 純愛)...'
+                        : activeSite === 'pashalism'
+                          ? 'ぱしゃりずむを検索...'
+                          : activeSite === 'nijigazo'
+                            ? '虹画像を検索 (例: 動画 / 巨乳)...'
+                            : activeSite === 'hken'
+                              ? 'エチケン小説を検索...'
+                              : activeSite === 'minh'
+                                ? '体験談を検索...'
+                                : '動画を検索（キーワード・品番）...'
                 }
                 className="w-56 sm:w-64 rounded-lg border border-zinc-800 bg-[#111520] pl-9 pr-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
               />
@@ -631,6 +789,117 @@ export function SiteBrowserView({
                 sort: missavSort,
               }),
             '表示できる動画がありません。Cloudflare ブロック時は「接続設定」の FlareSolverr をご利用ください。',
+          )}
+        </div>
+      )}
+
+      {/* XVIDEOS VIEW */}
+      {activeSite === 'xvideos' && (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h1 className="text-xl font-bold text-white">
+                XVideos
+                {xvideosQuery ? ` · 検索: ${xvideosQuery}` : ''}
+              </h1>
+              <p className="text-xs text-zinc-400">
+                xvideos.com から HLS / MP4 ストリームを抽出し、プロキシ再生・MP4保存ができます。
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onLoadXvideos({ q: xvideosQuery, page: xvideosPagination.currentPage })
+              }
+              disabled={loadingXvideos}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingXvideos ? 'animate-spin' : ''}`} />
+              再取得
+            </button>
+          </div>
+
+          {renderVideoGrid(
+            'xvideos',
+            xvideosVideos,
+            loadingXvideos,
+            xvideosPagination,
+            (nextPage) => onLoadXvideos({ q: xvideosQuery, page: nextPage }),
+            'XVideos の動画を取得できませんでした。',
+          )}
+        </div>
+      )}
+
+      {/* JABLE.TV VIEW */}
+      {activeSite === 'jable' && (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h1 className="text-xl font-bold text-white">
+                Jable.tv
+                {jableQuery ? ` · 検索: ${jableQuery}` : ''}
+              </h1>
+              <p className="text-xs text-zinc-400">
+                jable.tv から最新・検索動画を取得して HLS 再生・MP4保存できます。
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onLoadJable({ q: jableQuery, page: jablePagination.currentPage })
+              }
+              disabled={loadingJable}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingJable ? 'animate-spin' : ''}`} />
+              再取得
+            </button>
+          </div>
+
+          {renderVideoGrid(
+            'jable',
+            jableVideos,
+            loadingJable,
+            jablePagination,
+            (nextPage) => onLoadJable({ q: jableQuery, page: nextPage }),
+            'Jable.tv の動画を取得できませんでした。',
+          )}
+        </div>
+      )}
+
+      {/* XSZ-AV VIEW */}
+      {activeSite === 'xszav' && (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h1 className="text-xl font-bold text-white">
+                XSZ-AV
+                {xszavQuery ? ` · 検索: ${xszavQuery}` : ''}
+              </h1>
+              <p className="text-xs text-zinc-400">
+                jp.xsz-av.com から動画を取得してストリーム再生・MP4保存できます。
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onLoadXszav({ q: xszavQuery, page: xszavPagination.currentPage })
+              }
+              disabled={loadingXszav}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingXszav ? 'animate-spin' : ''}`} />
+              再取得
+            </button>
+          </div>
+
+          {renderVideoGrid(
+            'xszav',
+            xszavVideos,
+            loadingXszav,
+            xszavPagination,
+            (nextPage) => onLoadXszav({ q: xszavQuery, page: nextPage }),
+            'XSZ-AV の動画を取得できませんでした。',
           )}
         </div>
       )}
@@ -1008,6 +1277,177 @@ export function SiteBrowserView({
                         category: hitomiCategory,
                         q: hitomiQuery,
                         page: hitomiPagination.currentPage + 1,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-4 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    次へ
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* NUKIBOOKS MANGA VIEW */}
+      {activeSite === 'nukibooks' && (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h1 className="text-xl font-bold text-white">
+                NukiBooks · 漫画・同人誌（Base64変換）
+                {nukibooksQuery ? ` · 検索: ${nukibooksQuery}` : ''}
+              </h1>
+              <p className="text-xs text-zinc-400">
+                nukibooks.com のサムネイルと漫画全ページをサーバー経由で Base64 に変換して安全に表示します。
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-zinc-800 bg-[#111520] p-1">
+                {NUKIBOOKS_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat.value || 'home'}
+                    type="button"
+                    onClick={() =>
+                      onLoadNukibooks({
+                        category: cat.value,
+                        type: nukibooksType,
+                        q: '',
+                        page: 1,
+                      })
+                    }
+                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      !nukibooksQuery && nukibooksCategory === cat.value
+                        ? 'bg-rose-600 text-white'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+              {!nukibooksQuery &&
+                (nukibooksCategory === '4' ||
+                  nukibooksCategory === '2' ||
+                  nukibooksCategory === '1') && (
+                  <div className="flex items-center gap-1.5">
+                    <SlidersHorizontal className="w-4 h-4 text-zinc-500" />
+                    <select
+                      value={nukibooksType}
+                      onChange={(e) =>
+                        onLoadNukibooks({
+                          category: nukibooksCategory,
+                          type: e.target.value,
+                          q: '',
+                          page: 1,
+                        })
+                      }
+                      className="rounded-lg border border-zinc-800 bg-[#111520] px-3 py-1.5 text-xs text-zinc-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+                    >
+                      {NUKIBOOKS_SORTS.map((o) => (
+                        <option key={o.value || 'new'} value={o.value}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              <button
+                type="button"
+                onClick={() =>
+                  onLoadNukibooks({
+                    category: nukibooksCategory,
+                    type: nukibooksType,
+                    q: nukibooksQuery,
+                    page: nukibooksPagination.currentPage,
+                  })
+                }
+                disabled={loadingNukibooks}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingNukibooks ? 'animate-spin' : ''}`} />
+                再取得
+              </button>
+            </div>
+          </div>
+
+          {loadingNukibooks ? (
+            <div className="py-16 flex flex-col items-center justify-center gap-3 text-zinc-400">
+              <Loader2 className="w-6 h-6 animate-spin text-rose-500" />
+              <span className="text-sm">NukiBooks 一覧を取得しサムネイルを Base64 変換中...</span>
+            </div>
+          ) : nukibooksItems.length === 0 ? (
+            <div className="rounded-xl border border-zinc-800/80 bg-[#111520] p-10 text-center space-y-2">
+              <BookOpen className="w-8 h-8 text-zinc-600 mx-auto" />
+              <p className="text-sm text-zinc-300">作品が見つかりませんでした。</p>
+            </div>
+          ) : (
+            <div className="space-y-6">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
+                {nukibooksItems.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onOpenGallery('nukibooks', item)}
+                    className="group text-left space-y-2.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded-lg"
+                  >
+                    <MediaThumbnail
+                      src={item.thumbnail}
+                      alt={item.title}
+                      code={item.id}
+                      portrait
+                      apiBaseUrl={apiBaseUrl}
+                    />
+                    <div className="space-y-1 px-0.5">
+                      <h3 className="text-sm font-medium text-zinc-200 group-hover:text-white line-clamp-2 leading-snug">
+                        {item.title}
+                      </h3>
+                      {item.label && (
+                        <div className="flex items-center gap-1.5 text-xs font-mono tabular-nums text-zinc-500 truncate">
+                          <span className="text-rose-400 truncate">{item.label}</span>
+                        </div>
+                      )}
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              {(nukibooksPagination.hasPrev || nukibooksPagination.hasNext) && (
+                <div className="flex items-center justify-center gap-3 pt-2">
+                  <button
+                    type="button"
+                    disabled={!nukibooksPagination.hasPrev}
+                    onClick={() =>
+                      onLoadNukibooks({
+                        category: nukibooksCategory,
+                        type: nukibooksType,
+                        q: nukibooksQuery,
+                        page: Math.max(1, nukibooksPagination.currentPage - 1),
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-4 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                    前へ
+                  </button>
+                  <span className="text-xs font-mono tabular-nums text-zinc-400">
+                    {nukibooksPagination.currentPage}
+                    {nukibooksPagination.totalPages
+                      ? ` / ${nukibooksPagination.totalPages.toLocaleString()}`
+                      : ''}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!nukibooksPagination.hasNext}
+                    onClick={() =>
+                      onLoadNukibooks({
+                        category: nukibooksCategory,
+                        type: nukibooksType,
+                        q: nukibooksQuery,
+                        page: nukibooksPagination.currentPage + 1,
                       })
                     }
                     className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-4 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap"
@@ -1475,6 +1915,394 @@ export function SiteBrowserView({
               },
               '表示できる動画がありません。',
             )}
+        </div>
+      )}
+      {/* NIJIGAZO HYBRID VIEW */}
+      {activeSite === 'nijigazo' && (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h1 className="text-xl font-bold text-white">
+                虹画像 · 動画ストリーム＆Base64ギャラリー
+                {nijigazoQuery ? ` · 検索: ${nijigazoQuery}` : ''}
+              </h1>
+              <p className="text-xs text-zinc-400">
+                niji-gazo.com の記事に動画があればストリーム再生、画像まとめなら Base64 リーダーで開きます。
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onLoadNijigazo({ q: nijigazoQuery, page: nijigazoPagination.currentPage })
+              }
+              disabled={loadingNijigazo}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingNijigazo ? 'animate-spin' : ''}`} />
+              再取得
+            </button>
+          </div>
+
+          {loadingNijigazo ? (
+            <div className="py-16 flex flex-col items-center justify-center gap-3 text-zinc-400">
+              <Loader2 className="w-6 h-6 animate-spin text-rose-500" />
+              <span className="text-sm">虹画像を取得中...</span>
+            </div>
+          ) : nijigazoItems.length === 0 ? (
+            <div className="rounded-xl border border-zinc-800/80 bg-[#111520] p-10 text-center space-y-2">
+              <ImageIcon className="w-8 h-8 text-zinc-600 mx-auto" />
+              <p className="text-sm text-zinc-300">記事が見つかりませんでした。</p>
+            </div>
+          ) : (
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+                {nijigazoItems.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onOpenNijigazo(item)}
+                    className="group text-left space-y-2.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded-lg"
+                  >
+                    <MediaThumbnail
+                      src={item.thumbnail}
+                      alt={item.title}
+                      code={item.id}
+                      apiBaseUrl={apiBaseUrl}
+                    />
+                    <div className="space-y-1 px-0.5">
+                      <h3 className="text-sm font-medium text-zinc-200 group-hover:text-white line-clamp-2 leading-snug">
+                        {item.title}
+                      </h3>
+                      {(item.label || item.date) && (
+                        <div className="flex items-center gap-2 text-xs font-mono tabular-nums text-zinc-500">
+                          {item.label && <span className="text-rose-400">{item.label}</span>}
+                          {item.label && item.date && <span aria-hidden="true">·</span>}
+                          {item.date && <span>{item.date}</span>}
+                        </div>
+                      )}
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              {(nijigazoPagination.hasPrev || nijigazoPagination.hasNext) && (
+                <div className="flex items-center justify-center gap-3 pt-2">
+                  <button
+                    type="button"
+                    disabled={!nijigazoPagination.hasPrev}
+                    onClick={() =>
+                      onLoadNijigazo({
+                        q: nijigazoQuery,
+                        page: Math.max(1, nijigazoPagination.currentPage - 1),
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-4 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                    前へ
+                  </button>
+                  <span className="text-xs font-mono tabular-nums text-zinc-400">
+                    {nijigazoPagination.currentPage}
+                    {nijigazoPagination.totalPages ? ` / ${nijigazoPagination.totalPages}` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!nijigazoPagination.hasNext}
+                    onClick={() =>
+                      onLoadNijigazo({
+                        q: nijigazoQuery,
+                        page: nijigazoPagination.currentPage + 1,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-4 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    次へ
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* HKEN NOVEL VIEW */}
+      {activeSite === 'hken' && (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h1 className="text-xl font-bold text-white">
+                エチケン · 官能小説リーダー＆ダウンロード
+                {hkenQuery ? ` · 検索: ${hkenQuery}` : ''}
+              </h1>
+              <p className="text-xs text-zinc-400">
+                h-ken.net/txt/ の小説を全文読み込み・Base64画像変換し、TXT/HTML/EPUB/Markdown で保存できます。
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-zinc-800 bg-[#111520] p-1">
+                {HKEN_MODES.map((m) => (
+                  <button
+                    key={m.value}
+                    type="button"
+                    onClick={() => onLoadHken({ mode: m.value, q: '', page: 1 })}
+                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      !hkenQuery && hkenMode === m.value
+                        ? 'bg-rose-600 text-white'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onLoadHken({ mode: hkenMode, q: hkenQuery, page: hkenPagination.currentPage })
+                }
+                disabled={loadingHken}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingHken ? 'animate-spin' : ''}`} />
+                再取得
+              </button>
+            </div>
+          </div>
+
+          {loadingHken ? (
+            <div className="py-16 flex flex-col items-center justify-center gap-3 text-zinc-400">
+              <Loader2 className="w-6 h-6 animate-spin text-rose-500" />
+              <span className="text-sm">小説一覧を取得中...</span>
+            </div>
+          ) : hkenItems.length === 0 ? (
+            <div className="rounded-xl border border-zinc-800/80 bg-[#111520] p-10 text-center space-y-2">
+              <FileText className="w-8 h-8 text-zinc-600 mx-auto" />
+              <p className="text-sm text-zinc-300">小説が見つかりませんでした。</p>
+            </div>
+          ) : (
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {hkenItems.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onOpenNovel('hken', item)}
+                    className="group rounded-xl border border-zinc-800/90 bg-[#111520] p-4 text-left space-y-2.5 hover:border-rose-500/50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+                  >
+                    {item.thumbnail && SAFE_BASE64_IMAGE_RE.test(item.thumbnail) && (
+                      <div className="aspect-video w-full overflow-hidden rounded-lg bg-[#0A0D14] border border-zinc-800/80">
+                        <img
+                          src={item.thumbnail}
+                          alt={item.title}
+                          className="h-full w-full object-cover"
+                        />
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between gap-2 text-xs font-mono text-zinc-500">
+                      <span className="text-rose-400">{item.category || '小説'}</span>
+                      <span>{item.date || `#${item.id}`}</span>
+                    </div>
+                    <h3 className="text-sm font-semibold text-zinc-100 group-hover:text-white line-clamp-2 leading-snug">
+                      {item.title}
+                    </h3>
+                    {item.excerpt && (
+                      <p className="text-xs text-zinc-400 line-clamp-3 leading-relaxed">
+                        {item.excerpt}
+                      </p>
+                    )}
+                    <div className="flex items-center justify-between text-xs text-zinc-500 pt-1">
+                      <span>{item.author || 'エチケン'}</span>
+                      <span className="text-rose-400 group-hover:translate-x-0.5 transition-transform">
+                        読む・保存 →
+                      </span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              {(hkenPagination.hasPrev || hkenPagination.hasNext) && (
+                <div className="flex items-center justify-center gap-3 pt-2">
+                  <button
+                    type="button"
+                    disabled={!hkenPagination.hasPrev}
+                    onClick={() =>
+                      onLoadHken({
+                        mode: hkenMode,
+                        q: hkenQuery,
+                        page: Math.max(1, hkenPagination.currentPage - 1),
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-4 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                    前へ
+                  </button>
+                  <span className="text-xs font-mono tabular-nums text-zinc-400">
+                    {hkenPagination.currentPage}
+                    {hkenPagination.totalPages ? ` / ${hkenPagination.totalPages}` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!hkenPagination.hasNext}
+                    onClick={() =>
+                      onLoadHken({
+                        mode: hkenMode,
+                        q: hkenQuery,
+                        page: hkenPagination.currentPage + 1,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-4 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    次へ
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* MIN-H NOVEL VIEW */}
+      {activeSite === 'minh' && (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h1 className="text-xl font-bold text-white">
+                みんなのエッチ体験 · 体験談リーダー＆ダウンロード
+                {minhQuery ? ` · 検索: ${minhQuery}` : ''}
+              </h1>
+              <p className="text-xs text-zinc-400">
+                min-h.com の体験談・挿絵(Base64変換)を取得して閲覧および各種形式で保存できます。
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-zinc-800 bg-[#111520] p-1">
+                {MINH_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat.value || 'all'}
+                    type="button"
+                    onClick={() => onLoadMinh({ category: cat.value, q: '', page: 1 })}
+                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      !minhQuery && minhCategory === cat.value
+                        ? 'bg-rose-600 text-white'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onLoadMinh({
+                    category: minhCategory,
+                    q: minhQuery,
+                    page: minhPagination.currentPage,
+                  })
+                }
+                disabled={loadingMinh}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingMinh ? 'animate-spin' : ''}`} />
+                再取得
+              </button>
+            </div>
+          </div>
+
+          {loadingMinh ? (
+            <div className="py-16 flex flex-col items-center justify-center gap-3 text-zinc-400">
+              <Loader2 className="w-6 h-6 animate-spin text-rose-500" />
+              <span className="text-sm">体験談一覧を取得中...</span>
+            </div>
+          ) : minhItems.length === 0 ? (
+            <div className="rounded-xl border border-zinc-800/80 bg-[#111520] p-10 text-center space-y-2">
+              <FileText className="w-8 h-8 text-zinc-600 mx-auto" />
+              <p className="text-sm text-zinc-300">体験談が見つかりませんでした。</p>
+            </div>
+          ) : (
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {minhItems.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onOpenNovel('minh', item)}
+                    className="group rounded-xl border border-zinc-800/90 bg-[#111520] p-4 text-left space-y-2.5 hover:border-rose-500/50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+                  >
+                    {item.thumbnail && SAFE_BASE64_IMAGE_RE.test(item.thumbnail) && (
+                      <div className="aspect-video w-full overflow-hidden rounded-lg bg-[#0A0D14] border border-zinc-800/80">
+                        <img
+                          src={item.thumbnail}
+                          alt={item.title}
+                          className="h-full w-full object-cover"
+                        />
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between gap-2 text-xs font-mono text-zinc-500">
+                      <span className="text-rose-400">{item.category || '体験談'}</span>
+                      <span>{item.date || item.id}</span>
+                    </div>
+                    <h3 className="text-sm font-semibold text-zinc-100 group-hover:text-white line-clamp-2 leading-snug">
+                      {item.title}
+                    </h3>
+                    {item.excerpt && (
+                      <p className="text-xs text-zinc-400 line-clamp-3 leading-relaxed">
+                        {item.excerpt}
+                      </p>
+                    )}
+                    <div className="flex items-center justify-between text-xs text-zinc-500 pt-1">
+                      <span>{item.author || '投稿体験談'}</span>
+                      <span className="text-rose-400 group-hover:translate-x-0.5 transition-transform">
+                        読む・保存 →
+                      </span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              {(minhPagination.hasPrev || minhPagination.hasNext) && (
+                <div className="flex items-center justify-center gap-3 pt-2">
+                  <button
+                    type="button"
+                    disabled={!minhPagination.hasPrev}
+                    onClick={() =>
+                      onLoadMinh({
+                        category: minhCategory,
+                        q: minhQuery,
+                        page: Math.max(1, minhPagination.currentPage - 1),
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-4 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                    前へ
+                  </button>
+                  <span className="text-xs font-mono tabular-nums text-zinc-400">
+                    {minhPagination.currentPage}
+                    {minhPagination.totalPages ? ` / ${minhPagination.totalPages}` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!minhPagination.hasNext}
+                    onClick={() =>
+                      onLoadMinh({
+                        category: minhCategory,
+                        q: minhQuery,
+                        page: minhPagination.currentPage + 1,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111520] px-4 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    次へ
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </section>

@@ -36,6 +36,7 @@ export interface BridgeBinaryResult {
   contentRange?: string;
   acceptRanges?: string;
   cfMitigated: string;
+  setCookie?: string;
   buffer: Buffer;
   error?: string;
 }
@@ -133,6 +134,9 @@ async function callPythonBridge(payload: {
   headers: Record<string, string>;
   timeout?: number;
   maxBytes?: number;
+  method?: 'GET' | 'POST';
+  body?: string;
+  maxRedirects?: number;
 }): Promise<BridgeBinaryResult> {
   try {
     const daemon = await ensureBridgeDaemon();
@@ -155,6 +159,7 @@ async function callPythonBridge(payload: {
       contentRange: res.headers.get('x-upstream-content-range') || '',
       acceptRanges: res.headers.get('x-upstream-accept-ranges') || '',
       cfMitigated: res.headers.get('x-upstream-cf-mitigated') || '',
+      setCookie: res.headers.get('x-upstream-set-cookie') || '',
       buffer: buf,
       error: res.headers.get('x-bridge-error') || undefined,
     };
@@ -165,6 +170,7 @@ async function callPythonBridge(payload: {
       finalUrl: payload.url,
       contentType: '',
       cfMitigated: '',
+      setCookie: '',
       buffer: Buffer.alloc(0),
       error: err instanceof Error ? err.message : 'Bridge communication failed',
     };
@@ -301,10 +307,26 @@ export const DEFAULT_ALLOWED_SITE_HOSTS = [
   'www.javgg.net',
   '123av.com',
   'www.123av.com',
+  'xvideos.com',
+  'www.xvideos.com',
+  'jable.tv',
+  'www.jable.tv',
+  'jp.xsz-av.com',
+  'xsz-av.com',
+  'www.xsz-av.com',
+  'niji-gazo.com',
+  'www.niji-gazo.com',
+  'h-ken.net',
+  'www.h-ken.net',
+  'min-h.com',
+  'www.min-h.com',
   'twrank.net',
   'www.twrank.net',
   'momon-ga.com',
   'www.momon-ga.com',
+  'nukibooks.com',
+  'www.nukibooks.com',
+  'gazou.nukibooks.com',
   'pashalism.com',
   'www.pashalism.com',
   'eropuru.com',
@@ -440,6 +462,277 @@ export async function fetchTargetPage(
     status: res.status,
     html,
     finalUrl: res.finalUrl || validatedTarget.toString(),
+    cloudflareBlocked: false,
+    viaFlareSolverr: false,
+  };
+}
+
+let hkenCookieCache: { cookie: string; fetchedAt: number } | null = null;
+
+function evalJsFuckDigits(expr: string): number {
+  let s = expr.trim().replace(/^\+\(/, '').replace(/\)$/, '');
+  if (s.startsWith('(') && s.endsWith(')')) s = s.slice(1, -1);
+  const parts = s.split(/\)\+\(/);
+  const digits = parts
+    .map((p) => {
+      const c = p.replace(/^\(/, '').replace(/\)$/, '');
+      if (/^\+!\[\](?:\+\[\])?$/.test(c)) return '0';
+      const ones = (c.match(/!\+\[\]/g) || []).length + (c.match(/!!\[\]/g) || []).length;
+      return String(ones);
+    })
+    .join('');
+  return Number.parseInt(digits, 10) || 0;
+}
+
+function solveHkenWsidchkChallenge(html: string): {
+  action: string;
+  id: string;
+  ts: string;
+  wsidchk: string;
+  pdata: string;
+} | null {
+  if (!html.includes('wsidchk')) return null;
+  const bM = html.match(/var b=\[((?:"[^"]*"|'[^']*'|,|\s)+)\]/);
+  const rotM = html.match(/\}\(a0V,(0x[0-9a-f]+|\d+)\)\)/);
+  const offM = html.match(/a=a-(0x[0-9a-f]+|\d+)/);
+  const exprM = html.match(/var a=([^;]+);if\(a===m\)break/);
+  if (!bM || !rotM || !offM || !exprM) return null;
+
+  const rawTokens = bM[1].match(/'([^']*)'|"([^"]*)"/g);
+  if (!rawTokens || rawTokens.length === 0) return null;
+  const arr = rawTokens.map((x) => x.slice(1, -1));
+  const offset = Number.parseInt(offM[1], 16);
+  const target = Number.parseInt(rotM[1], 16);
+
+  const hMap: Record<string, number> = {};
+  const m1 = html.match(/var a0h=\{([^}]+)\}/);
+  if (m1) {
+    for (const pair of m1[1].split(',')) {
+      const [k, v] = pair.split(':');
+      if (k && v) hMap[k.trim()] = Number.parseInt(v.trim(), 16);
+    }
+  }
+  const dMap: Record<string, number> = {};
+  const m2 = html.match(/var a0d=\{([^}]+)\}/);
+  if (m2) {
+    for (const pair of m2[1].split(',')) {
+      const [k, v] = pair.split(':');
+      if (k && v) dMap[k.trim()] = Number.parseInt(v.trim(), 16);
+    }
+  }
+
+  let rot = 0;
+  for (let r = 0; r < arr.length; r++) {
+    let ok = true;
+    let s = exprM[1]
+      .replace(/x\(a0h\.([a-zA-Z0-9_]+)\)/g, (_, k: string) => `P(${hMap[k] ?? 0})`)
+      .replace(/x\((0x[0-9a-f]+)\)/g, (_, h: string) => `P(${Number.parseInt(h, 16)})`);
+    s = s.replace(/parseInt\(P\((\d+)\)\)/g, (_, idxStr: string) => {
+      const idx = (Number(idxStr) - offset + r + arr.length * 10) % arr.length;
+      const val = Number.parseInt(arr[idx], 10);
+      if (!Number.isFinite(val)) ok = false;
+      return String(val);
+    });
+    if (!ok) continue;
+    let sum = 0;
+    const clean = s.replace(/--/g, '+').replace(/\+-/g, '-');
+    for (const t of clean.match(/[+-]?(?:\([^)]+\)|[^+-])+/g) || []) {
+      let prod = 1;
+      for (const mp of t.split('*')) {
+        const [n, d] = mp.replace(/[()]/g, '').split('/');
+        prod *= d ? Number(n) / Number(d) : Number(n);
+      }
+      sum += prod;
+    }
+    if (Math.round(sum) === target) {
+      rot = r;
+      break;
+    }
+  }
+
+  const lookup = (tok: string): string => {
+    if (/^0x[0-9a-f]+$/i.test(tok)) {
+      const idx = (Number.parseInt(tok, 16) - offset + rot + arr.length * 10) % arr.length;
+      return arr[idx] ?? '';
+    }
+    const prop = tok.split('.')[1];
+    if (prop && dMap[prop] !== undefined) {
+      const idx = (dMap[prop] - offset + rot + arr.length * 10) % arr.length;
+      return arr[idx] ?? '';
+    }
+    return '';
+  };
+
+  const mM = html.match(/\bm=\+(\(\([^;]+?\)\)),V=/);
+  const iM = html.match(/,I=\+(\(\([^;]+?\)\)),M=/);
+  if (!mM || !iM) return null;
+  const wsidchk = evalJsFuckDigits(`+(${mM[1]})`) + evalJsFuckDigits(`+(${iM[1]})`);
+
+  const elseIdx = html.indexOf("else V['id']");
+  const eb = elseIdx >= 0 ? html.slice(elseIdx) : html;
+  const tsM = eb.match(/G\[[^\]]+\]='(\d+)'/);
+  const rM = html.match(/R=['"]([^"']+)['"]/);
+  const qM = html.match(/Q=['"]([^"']+)['"]/);
+  const idExprM = eb.match(/='id',Z\[[^\]]+\]=([^,]+),Z\[/);
+  if (!tsM || !idExprM) return null;
+
+  let idVal = '';
+  for (const rawPart of idExprM[1].split('+')) {
+    const p = rawPart.trim();
+    const em = p.match(/^[a-zA-Z0-9_]+\(([^)]+)\)$/);
+    if (em) idVal += lookup(em[1]);
+    else if (/^['"].*['"]$/.test(p)) idVal += p.slice(1, -1);
+  }
+  if (!idVal) return null;
+
+  return {
+    action: rM ? rM[1] : '/z0f76a1d14fd21a8fb5fd0d03e0fdc3d3cedae52f',
+    id: idVal,
+    ts: tsM[1],
+    wsidchk: String(wsidchk),
+    pdata: qM ? qM[1] : encodeURIComponent('https://www.h-ken.net/txt/'),
+  };
+}
+
+export async function fetchHkenPage(
+  targetUrl: string,
+  options: FetchPageOptions & { method?: 'GET' | 'POST'; body?: string } = {},
+): Promise<FetchPageResult> {
+  const validated = await validateExternalUrl(targetUrl, {
+    allowedHosts: ['www.h-ken.net', 'h-ken.net'],
+    requireHttps: true,
+  });
+
+  if (options.flareSolverrUrl && options.flareSolverrUrl.trim() && (!options.method || options.method === 'GET')) {
+    return fetchTargetPage(validated.toString(), options);
+  }
+
+  const ua = options.userAgent?.trim() || DEFAULT_USER_AGENT;
+  const doRequest = async (cookie: string) => {
+    const hdrs: Record<string, string> = {
+      'User-Agent': ua,
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'ja,en-US;q=0.9,en;q=0.8',
+      Referer: 'https://www.h-ken.net/txt/',
+    };
+    if (cookie) hdrs.Cookie = cookie;
+    if (options.method === 'POST') {
+      hdrs['Content-Type'] = 'application/x-www-form-urlencoded';
+    }
+    return callPythonBridge({
+      url: validated.toString(),
+      headers: hdrs,
+      method: options.method ?? 'GET',
+      body: options.body,
+      timeout: 15,
+      maxBytes: 8 * 1024 * 1024,
+    });
+  };
+
+  if (hkenCookieCache && Date.now() - hkenCookieCache.fetchedAt < 45 * 60 * 1000) {
+    const cachedRes = await doRequest(hkenCookieCache.cookie);
+    const cachedHtml = cachedRes.buffer.toString('utf8');
+    if (cachedRes.ok && !cachedHtml.includes('wsidchk')) {
+      return {
+        ok: true,
+        status: cachedRes.status,
+        html: cachedHtml,
+        finalUrl: cachedRes.finalUrl || validated.toString(),
+        cloudflareBlocked: false,
+        viaFlareSolverr: false,
+      };
+    }
+  }
+
+  // Obtain fresh wssplashchk cookie via challenge GET
+  const seedUrl = options.method === 'POST' ? 'https://www.h-ken.net/txt/' : validated.toString();
+  const seedRes = await callPythonBridge({
+    url: seedUrl,
+    headers: {
+      'User-Agent': ua,
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'ja,en-US;q=0.9,en;q=0.8',
+    },
+    timeout: 15,
+    maxBytes: 2 * 1024 * 1024,
+  });
+  const seedHtml = seedRes.buffer.toString('utf8');
+  if (!seedHtml.includes('wsidchk') && options.method !== 'POST' && seedRes.ok) {
+    return {
+      ok: true,
+      status: seedRes.status,
+      html: seedHtml,
+      finalUrl: seedRes.finalUrl || validated.toString(),
+      cloudflareBlocked: false,
+      viaFlareSolverr: false,
+    };
+  }
+
+  const solved = solveHkenWsidchkChallenge(seedHtml);
+  if (!solved) {
+    return {
+      ok: false,
+      status: 502,
+      html: '',
+      finalUrl: validated.toString(),
+      cloudflareBlocked: false,
+      viaFlareSolverr: false,
+      error: 'h-ken.net のチャレンジ解決に失敗しました',
+    };
+  }
+
+  const qs = new URLSearchParams({
+    wsidchk: solved.wsidchk,
+    pdata: solved.pdata,
+    id: solved.id,
+    ts: solved.ts,
+    cttl: '0',
+  });
+  const submitUrl = `https://www.h-ken.net${solved.action}?${qs.toString()}`;
+  const submitRes = await callPythonBridge({
+    url: submitUrl,
+    headers: {
+      'User-Agent': ua,
+      Referer: seedUrl,
+    },
+    timeout: 15,
+    maxBytes: 2 * 1024 * 1024,
+    maxRedirects: 0,
+  });
+
+  const cookie = submitRes.setCookie || '';
+  if (!cookie) {
+    return {
+      ok: false,
+      status: 502,
+      html: '',
+      finalUrl: validated.toString(),
+      cloudflareBlocked: false,
+      viaFlareSolverr: false,
+      error: 'h-ken.net の認証 Cookie を取得できませんでした',
+    };
+  }
+
+  hkenCookieCache = { cookie, fetchedAt: Date.now() };
+  const finalRes = await doRequest(cookie);
+  const finalHtml = finalRes.buffer.toString('utf8');
+  if (!finalRes.ok || finalHtml.includes('wsidchk')) {
+    return {
+      ok: false,
+      status: finalRes.status || 502,
+      html: '',
+      finalUrl: finalRes.finalUrl || validated.toString(),
+      cloudflareBlocked: false,
+      viaFlareSolverr: false,
+      error: `h-ken.net 取得エラー (HTTP ${finalRes.status})`,
+    };
+  }
+
+  return {
+    ok: true,
+    status: finalRes.status,
+    html: finalHtml,
+    finalUrl: finalRes.finalUrl || validated.toString(),
     cloudflareBlocked: false,
     viaFlareSolverr: false,
   };

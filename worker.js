@@ -193,7 +193,17 @@ function stripDisguisedPngHeader(bytes) {
   return { bytes, stripped: false };
 }
 
-function applyStreamHostHeaders(headers, rawUrl) {
+function applyStreamHostHeaders(headers, rawUrl, explicitReferer = '') {
+  try {
+    if (explicitReferer) {
+      const refUrl = new URL(explicitReferer);
+      if (refUrl.protocol === 'http:' || refUrl.protocol === 'https:') {
+        headers.Referer = `${refUrl.origin}/`;
+        headers.Origin = refUrl.origin;
+        return;
+      }
+    }
+  } catch {}
   try {
     const h = new URL(rawUrl).hostname.toLowerCase();
     if (h.includes('surrit.com') || h.includes('nineyu.com') || h.includes('njavtv.com')) {
@@ -208,7 +218,16 @@ function applyStreamHostHeaders(headers, rawUrl) {
     } else if (h.includes('earnvid') || h.includes('streamhg')) {
       headers.Referer = `https://${h}/`;
       headers.Origin = `https://${h}`;
-    } else if (h.includes('sadie-shop') || h.includes('skylar-shop')) {
+    } else if (
+      h.includes('sadie-shop') ||
+      h.includes('skylar-shop') ||
+      h.includes('wildfreespirit') ||
+      h.includes('deepfreespace') ||
+      h.includes('parker-shop') ||
+      h.includes('hannah-store') ||
+      h.includes('strongtrueheart') ||
+      /\/oo\d+\//i.test(rawUrl)
+    ) {
       headers.Referer = 'https://sadie-shop.site/';
       headers.Origin = 'https://sadie-shop.site';
     }
@@ -1024,6 +1043,325 @@ async function resolveStreamsViaJavgg(slugOrUrl) {
   return { streams: [], detailFromJavgg: {} };
 }
 
+const NJAV_TO_123AV_GENRE = {
+  'big-breasts': 'big-tits',
+  'married-woman': 'married-womanhousewife',
+  ntr: 'cuckold-cuckolded-ntr',
+  cuckold: 'cuckold-cuckolded-ntr',
+  'titty-fuck': 'paizuri',
+  blowjob: 'e22f5b4c15',
+  'exclusive-distribution': 'exclusive',
+  threesome: 'threesome-foursome',
+  '3p-4p': 'threesome-foursome',
+  '巨乳': 'big-tits',
+  '中出し': 'creampie',
+  '人妻・主婦': 'married-womanhousewife',
+  '単体作品': 'solowork',
+  '美少女': 'beautiful-girl',
+  '痴女': 'slut',
+  'スレンダー': 'slender',
+  '女子校生': 'schoolgirl',
+  '素人': 'amateur',
+  '熟女': 'mature-woman',
+  '寝取り・寝取られ・NTR': 'cuckold-cuckolded-ntr',
+  'パイズリ': 'paizuri',
+  'フェラ': 'e22f5b4c15',
+  'コスプレ': 'cosplay',
+  '3P・4P': 'threesome-foursome',
+  '潮吹き': 'squirting',
+  '美乳': 'beautiful-breasts',
+  'ドラマ': 'drama',
+  '乱交': 'orgy',
+  '独占配信': 'exclusive',
+  '企画': 'planning',
+  'お姉さん': 'older-sister',
+  OL: 'ol',
+  '女教師': 'female-teacher',
+  '看護婦・ナース': 'nurse',
+  '4K': '4k',
+  '主観': 'pov',
+};
+
+const NJAV_SORT_TO_123AV = {
+  released_at: 'release_date',
+  today_views: 'today',
+  weekly_views: 'week',
+  monthly_views: 'month',
+  views: 'views',
+};
+
+function resolve123avGenreSlug(slug) {
+  const clean = decodeURIComponent(slug || '').trim();
+  return NJAV_TO_123AV_GENRE[clean] || NJAV_TO_123AV_GENRE[clean.toLowerCase()] || clean;
+}
+
+function resolve123avSort(sort) {
+  const clean = (sort || '').trim();
+  return NJAV_SORT_TO_123AV[clean] || clean;
+}
+
+function parse123avGenres(html) {
+  const map = new Map();
+  const re = /<a\b[^>]*href=["']([^"']*\/genres\/([^"'/?#]+)[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const slug = decodeURIComponent(m[2]);
+    if (!slug || slug === 'genres' || slug === 'all') continue;
+    const rawTxt = stripTags(m[3]);
+    const txt = rawTxt.normalize ? rawTxt.normalize('NFKC') : rawTxt;
+    if (!txt || txt.length > 80) continue;
+    const trailing = txt.match(/^(.+?)\s+([\d,]+)$/);
+    const name = trailing ? trailing[1].trim() : txt;
+    const count = trailing ? trailing[2] : undefined;
+    if (!map.has(slug)) {
+      map.set(slug, { slug, name, count, url: `https://123av.com/ja/genres/${encodeURIComponent(slug)}` });
+    }
+  }
+  return [...map.values()];
+}
+
+function parse123avList(html, currentPage = 1) {
+  const videos = [];
+  const seen = new Set();
+  const blockRe = /<div\b[^>]*class=["'][^"']*\bcard\b[^"']*["'][^>]*>[\s\S]*?(?=<div\b[^>]*class=["'][^"']*\bcard\b|$)/gi;
+  let m;
+  while ((m = blockRe.exec(html)) !== null) {
+    const block = m[0];
+    const lm = block.match(/<a\b[^>]*href=["']([^"']*\/v\/([^"'/?#]+))["']/i);
+    if (!lm) continue;
+    const slug = lm[2];
+    if (seen.has(slug)) continue;
+    seen.add(slug);
+
+    const imgM = block.match(/<img\b[^>]+>/i);
+    let thumb = '';
+    let alt = '';
+    if (imgM) {
+      thumb = toAbs(getAttr(imgM[0], 'data-src') || getAttr(imgM[0], 'src'), 'https://123av.com');
+      alt = getAttr(imgM[0], 'alt');
+    }
+    const titleM = block.match(/class=["'][^"']*\bcard__link\b[^"']*["'][^>]*>([\s\S]*?)<\/a>/i);
+    const rawTitle = (titleM ? stripTags(titleM[1]) : '') || alt || slug.toUpperCase();
+    const title = rawTitle.normalize ? rawTitle.normalize('NFKC') : rawTitle;
+    const durM = block.match(/class=["'][^"']*\bcard__dur\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i);
+    const duration = durM ? stripTags(durM[1]) : '';
+    const badge = slug.includes('-uncensored-leaked')
+      ? '無修正リーク'
+      : slug.includes('-uncensored')
+        ? '無修正'
+        : undefined;
+
+    videos.push({
+      slug,
+      code: extractVideoCode(slug),
+      title,
+      thumbnail: isSafeHttpUrl(thumb) ? thumb : '',
+      duration,
+      url: `https://123av.com/ja/v/${encodeURIComponent(slug)}`,
+      badge,
+    });
+  }
+
+  let hasNext = /rel=["']next["']|aria-label=["']次へ["']/i.test(html);
+  let maxPage = currentPage;
+  const pageRe = /[?&]page=(\d+)|\bmax=["'](\d+)["']/g;
+  while ((m = pageRe.exec(html)) !== null) {
+    const p = parseInt(m[1] || m[2], 10);
+    if (Number.isFinite(p) && p > maxPage) maxPage = p;
+    if (m[1] && p > currentPage) hasNext = true;
+  }
+
+  return {
+    videos,
+    pagination: {
+      currentPage,
+      hasNext,
+      hasPrev: currentPage > 1,
+      totalPages: maxPage > currentPage ? maxPage : undefined,
+    },
+  };
+}
+
+function parse123avEpisodes(html) {
+  const m = html.match(/x-data=["']player\(JSON\.parse\((['"])([\s\S]*?)\1\)/i);
+  if (!m) return [];
+  try {
+    const rawHtmlDecoded = m[2]
+      .replace(/&quot;/g, '"')
+      .replace(/&#0*39;/g, "'")
+      .replace(/&amp;/g, '&');
+    const jsUnescaped = rawHtmlDecoded.replace(/\\(u[0-9a-fA-F]{4}|\\|\/|'|")/g, (full, esc) => {
+      if (esc === '\\') return '\\';
+      if (esc === '/') return '/';
+      if (esc === "'") return "'";
+      if (esc === '"') return '"';
+      if (esc.charAt(0) === 'u') return String.fromCharCode(parseInt(esc.slice(1), 16));
+      return full;
+    });
+    const parsed = JSON.parse(jsUnescaped);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+async function parse123avDetail(html, sourceUrl) {
+  const slugMatch = sourceUrl.match(/\/v\/([^/?#]+)/);
+  const slug = slugMatch ? decodeURIComponent(slugMatch[1]) : 'stream';
+  const code = extractVideoCode(slug);
+
+  const h1 = html.match(/<h1[^>]*class=["'][^"']*watch__title[^"']*["'][^>]*>([\s\S]*?)<\/h1>/i) || html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+  const rawTitle = (h1 ? stripTags(h1[1]) : getMeta(html, 'og:title') || code)
+    .replace(/\s*[—-]\s*123AV.*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const title = rawTitle.normalize ? rawTitle.normalize('NFKC') : rawTitle;
+
+  let duration = '';
+  let releaseDate = '';
+  const actresses = [];
+  let maker = '';
+  const genres = [];
+
+  const rowRe = /<div\b[^>]*class=["'][^"']*\bwatch__info-row\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/gi;
+  let rm;
+  while ((rm = rowRe.exec(html)) !== null) {
+    const dtM = rm[1].match(/<dt[^>]*>([\s\S]*?)<\/dt>/i);
+    const ddM = rm[1].match(/<dd[^>]*>([\s\S]*?)<\/dd>/i);
+    if (!dtM || !ddM) continue;
+    const dt = stripTags(dtM[1]);
+    const ddHtml = ddM[1];
+    if (dt === '発売日') {
+      releaseDate = stripTags(ddHtml);
+    } else if (dt === '再生時間') {
+      duration = stripTags(ddHtml);
+    } else if (dt === '出演者') {
+      const aRe = /<a\b[^>]*>([\s\S]*?)<\/a>/gi;
+      let am;
+      while ((am = aRe.exec(ddHtml)) !== null) {
+        const name = stripTags(am[1]);
+        if (name && !actresses.includes(name)) actresses.push(name);
+      }
+    } else if (dt === 'メーカー') {
+      const mTxt = stripTags(ddHtml);
+      maker = mTxt.normalize ? mTxt.normalize('NFKC') : mTxt;
+    } else if (dt === 'ジャンル') {
+      const gRe = /<a\b[^>]*href=["']([^"']*\/genres\/([^"'/?#]+)[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
+      let gm;
+      while ((gm = gRe.exec(ddHtml)) !== null) {
+        const gSlug = decodeURIComponent(gm[2]);
+        const rawG = stripTags(gm[3]);
+        const name = rawG.normalize ? rawG.normalize('NFKC') : rawG;
+        if (gSlug && name && !genres.some((g) => g.slug === gSlug)) {
+          genres.push({ slug: gSlug, name, url: `https://123av.com/ja/genres/${encodeURIComponent(gSlug)}` });
+        }
+      }
+    }
+  }
+
+  const descM = html.match(/class=["'][^"']*\bwatch__desc-text\b[^"']*["'][^>]*>([\s\S]*?)<\/p>/i);
+  const description = descM ? stripTags(descM[1]) : '';
+  const episodes = parse123avEpisodes(html);
+  let poster = '';
+  const streams = [];
+
+  for (let i = 0; i < Math.min(4, episodes.length); i++) {
+    const ep = episodes[i];
+    const embedUrl = (ep && ep.url ? String(ep.url) : '').trim();
+    if (!isSafeHttpUrl(embedUrl)) continue;
+    try {
+      const parsedEmbed = new URL(embedUrl);
+      if (!poster) {
+        const pParam = parsedEmbed.searchParams.get('poster');
+        if (pParam && isSafeHttpUrl(pParam)) poster = pParam;
+      }
+      const hashMatch = parsedEmbed.pathname.match(/\/e\/([a-z0-9_]+)/i);
+      if (!hashMatch) continue;
+      const streamApi = new URL('/stream', parsedEmbed.origin);
+      parsedEmbed.searchParams.forEach((v, k) => streamApi.searchParams.set(k, v));
+      streamApi.searchParams.set('id', hashMatch[1]);
+
+      const streamRes = await fetch(streamApi.toString(), {
+        headers: { 'User-Agent': DEFAULT_UA, Accept: 'application/json', Referer: embedUrl },
+      });
+      if (!streamRes.ok) continue;
+      const payload = await streamRes.json();
+      const mediaUrl = payload?.media?.stream ? String(payload.media.stream).trim() : '';
+      if (mediaUrl && isSafeHttpUrl(mediaUrl) && !streams.some((s) => s.url === mediaUrl)) {
+        streams.push({
+          label: episodes.length > 1 ? `Part ${ep.name || i + 1} (自動 HD HLS)` : '自動 (HD Multi-Bitrate HLS)',
+          quality: 'auto',
+          url: mediaUrl,
+          type: /\.mp4(\?|$)/i.test(mediaUrl) ? 'mp4' : 'hls',
+          sourceType: 'master',
+          referer: `${parsedEmbed.origin}/`,
+        });
+      }
+    } catch {}
+  }
+
+  return { slug, code, title: title || code, poster, duration, releaseDate, actresses, genres, maker, description, sourceUrl, streams };
+}
+
+async function resolveStreamsVia123av(slugOrUrl) {
+  const cleanCode = extractVideoCode(slugOrUrl);
+  const candidates = [];
+  if (slugOrUrl.startsWith('https://123av.com/') || slugOrUrl.startsWith('https://www.123av.com/')) {
+    candidates.push(slugOrUrl);
+  } else {
+    const slugPart = (slugOrUrl || '')
+      .replace(/^https?:\/\/[^/]+/, '')
+      .replace(/^\/(?:dm\d+\/)?(?:ja|en|cn)\//, '')
+      .replace(/^v\//, '')
+      .replace(/^\/+|\/+$/g, '')
+      .toLowerCase();
+    if (slugPart && !slugPart.includes('/')) {
+      const normalized = slugPart.replace(/-uncensored-leak(?:-aaa\d+)?$/i, '-uncensored-leaked');
+      candidates.push(`https://123av.com/ja/v/${encodeURIComponent(normalized)}`);
+      const codeSlug = cleanCode.toLowerCase();
+      if (codeSlug && codeSlug !== normalized) {
+        candidates.push(`https://123av.com/ja/v/${encodeURIComponent(codeSlug)}`);
+      }
+    }
+  }
+
+  const tryCandidate = async (pageUrl) => {
+    try {
+      const pr = await fetch(pageUrl, { headers: { 'User-Agent': DEFAULT_UA, Referer: 'https://123av.com/', 'Accept-Language': 'ja,en-US;q=0.9,en;q=0.8' } });
+      if (!pr.ok) return null;
+      const html = await pr.text();
+      if (!html.includes('player(')) return null;
+      const detail = await parse123avDetail(html, pr.url || pageUrl);
+      return detail.streams.length > 0 ? detail : null;
+    } catch {
+      return null;
+    }
+  };
+
+  for (const c of candidates) {
+    const detail = await tryCandidate(c);
+    if (detail) return { streams: detail.streams, detailFrom123av: detail };
+  }
+
+  try {
+    const sr = await fetch(`https://123av.com/ja/search?keyword=${encodeURIComponent(cleanCode)}`, {
+      headers: { 'User-Agent': DEFAULT_UA, Referer: 'https://123av.com/', 'Accept-Language': 'ja,en-US;q=0.9,en;q=0.8' },
+    });
+    if (sr.ok) {
+      const parsed = parse123avList(await sr.text(), 1);
+      const codeLower = cleanCode.toLowerCase();
+      parsed.videos.sort((a, b) => (a.slug.toLowerCase() === codeLower ? 0 : a.code.toLowerCase() === codeLower ? 1 : 2) - (b.slug.toLowerCase() === codeLower ? 0 : b.code.toLowerCase() === codeLower ? 1 : 2));
+      for (const v of parsed.videos.slice(0, 2)) {
+        if (candidates.includes(v.url)) continue;
+        const detail = await tryCandidate(v.url);
+        if (detail) return { streams: detail.streams, detailFrom123av: detail };
+      }
+    }
+  } catch {}
+
+  return { streams: [], detailFrom123av: {} };
+}
+
 // --- Dean Edwards Unpacker & Standard Parsers ---
 function unpackDeanEdwards(packedCode) {
   const results = [];
@@ -1479,12 +1817,121 @@ function parseEropuruDetail(html, sourceUrl) {
   return { title: tM ? stripTags(tM[1]) : 'エロプル ギャラリー', url: sourceUrl, tags: [], pageUrls, referer: 'https://www.eropuru.com/' };
 }
 
-function rewriteM3u8Manifest(manifestText, baseUrl, workerOrigin) {
+function parseNukibooksList(html, currentPage = 1) {
+  const items = [];
+  const seen = new Set();
+  const aRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = aRe.exec(html)) !== null) {
+    const attrs = m[1];
+    if (!/class=["'][^"']*\bgallery-item\b/i.test(attrs)) continue;
+    const href = getAttr('<a' + attrs + '>', 'href');
+    const absUrl = toAbs(href, 'https://nukibooks.com');
+    if (!absUrl || !isSafeHttpUrl(absUrl)) continue;
+    const idM = absUrl.match(/\/articles\/(\d+)/);
+    const id = idM ? idM[1] : `nuki-${items.length + 1}`;
+    if (seen.has(id)) continue;
+
+    const inner = m[2];
+    const imgM = inner.match(/<img\b[^>]+>/i);
+    const rawThumb = imgM ? getAttr(imgM[0], 'data-src') || getAttr(imgM[0], 'src') : '';
+    const thumb = toAbs(rawThumb, 'https://nukibooks.com');
+    const ttlM = inner.match(/class=["'][^"']*gallery-item-ttl[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+    const title = ((ttlM ? stripTags(ttlM[1]) : imgM ? getAttr(imgM[0], 'alt') : '') || `作品 #${id}`).replace(/\s+/g, ' ').trim();
+
+    seen.add(id);
+    items.push({
+      id,
+      title,
+      thumbnail: isSafeHttpUrl(thumb) ? thumb : '',
+      url: absUrl,
+      label: `#${id}`,
+    });
+  }
+
+  let hasNext = /<a\b[^>]*class=["'][^"']*\bnext\b/i.test(html);
+  let maxPage = currentPage;
+  const pagRe = /[?&]page=(\d+)/gi;
+  let pm;
+  while ((pm = pagRe.exec(html)) !== null) {
+    const p = parseInt(pm[1], 10);
+    if (p > maxPage) maxPage = p;
+    if (p > currentPage) hasNext = true;
+  }
+
+  return {
+    items,
+    pagination: {
+      currentPage,
+      hasNext,
+      hasPrev: currentPage > 1,
+      totalPages: maxPage > currentPage ? maxPage : undefined,
+    },
+  };
+}
+
+function parseNukibooksDetail(html, sourceUrl) {
+  const pageUrls = [];
+  const seen = new Set();
+  const listStart = html.indexOf('article-page-list');
+  const scopeHtml = listStart >= 0 ? html.slice(listStart) : html;
+  const endIdx = scopeHtml.indexOf('gallery-item');
+  const pageSection = endIdx >= 0 ? scopeHtml.slice(0, endIdx) : scopeHtml;
+
+  const imgRe = /<img\b[^>]+>/gi;
+  let m;
+  while ((m = imgRe.exec(pageSection)) !== null) {
+    const raw = getAttr(m[0], 'data-src') || getAttr(m[0], 'src');
+    if (!raw || raw.startsWith('data:')) continue;
+    const abs = toAbs(raw, 'https://nukibooks.com');
+    if (!abs || !isSafeHttpUrl(abs)) continue;
+    const lower = abs.toLowerCase();
+    if (lower.includes('nukibooks.png') || lower.includes('/thumbnails/')) continue;
+    if (!seen.has(abs)) {
+      seen.add(abs);
+      pageUrls.push(abs);
+    }
+  }
+
+  const h1 = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+  const title = (h1 ? stripTags(h1[1]) : getMeta(html, 'og:title') || 'NukiBooks')
+    .replace(/\s*[-|]\s*NukiBooks.*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const artists = [];
+  const artRe = /<a\b[^>]*href=["'][^"']*\/(?:artists|circles)\/[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi;
+  while ((m = artRe.exec(html)) !== null) {
+    const nameM = m[1].match(/<span\b[^>]*class=["'][^"']*\bname\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i);
+    const name = stripTags(nameM ? nameM[1] : m[1]).trim();
+    if (name && name !== 'N/A' && !artists.includes(name)) artists.push(name);
+  }
+
+  const tags = [];
+  const tagRe = /<a\b[^>]*class=["'][^"']*\btag\b[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi;
+  while ((m = tagRe.exec(html)) !== null) {
+    const nameM = m[1].match(/<span\b[^>]*class=["'][^"']*\bname\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i);
+    const t = stripTags(nameM ? nameM[1] : m[1]).trim();
+    if (t && t !== 'N/A' && !tags.includes(t) && tags.length < 24) tags.push(t);
+  }
+
+  return {
+    title,
+    url: sourceUrl,
+    artist: artists.length > 0 ? artists.slice(0, 4).join(', ') : undefined,
+    tags,
+    pageUrls,
+    referer: 'https://nukibooks.com/',
+  };
+}
+
+function rewriteM3u8Manifest(manifestText, baseUrl, workerOrigin, explicitReferer = '') {
+  const refSuffix = explicitReferer ? `&ref=${encodeURIComponent(explicitReferer)}` : '';
   const toProxy = (rawRef, isAttr = false) => {
     try {
       const abs = new URL(rawRef.trim(), baseUrl).toString();
       const extHint = isAttr ? '' : abs.toLowerCase().includes('.m3u8') ? '&ext=.m3u8' : '&ext=.ts';
-      return `${workerOrigin}/api/hls-proxy?url=${encodeURIComponent(abs)}${extHint}`;
+      return `${workerOrigin}/api/hls-proxy?url=${encodeURIComponent(abs)}${extHint}${refSuffix}`;
     } catch {
       return rawRef;
     }
@@ -1546,17 +1993,22 @@ export default {
         return jsonRes({ ok: true, runtime: 'cloudflare-worker-js', hasServerFlareSolverr: false });
       }
 
-      // --- njavtv (with seamless javgg.net + Recombee fallback when Worker gets 403) ---
+      // --- njavtv (with seamless 123av.com + javgg.net + Recombee fallback when Worker gets 403) ---
       if (path === '/api/genres') {
         const res = await fetchTargetPage('https://njavtv.com/ja/genres', request);
         if (res.ok) {
           return jsonRes({ ok: true, genres: parseNjavGenres(res.html) });
         }
+        const avRes = await fetchTargetPage('https://123av.com/ja/genres', request);
+        if (avRes.ok) {
+          const genres = parse123avGenres(avRes.html);
+          if (genres.length > 0) return jsonRes({ ok: true, viaFallback: '123av', genres });
+        }
         const jRes = await fetchTargetPage('https://javgg.net/jav/', request);
         if (jRes.ok) {
           return jsonRes({ ok: true, viaFallback: 'javgg', genres: parseJavggGenres(jRes.html) });
         }
-        return jsonRes({ ok: false, cloudflareBlocked: res.cloudflareBlocked, error: res.error, targetUrl: res.finalUrl });
+        return jsonRes({ ok: true, viaFallback: 'curated', genres: MISSAV_CURATED_GENRES });
       }
 
       if (path.startsWith('/api/genres/')) {
@@ -1572,11 +2024,27 @@ export default {
           const parsed = parseNjavVideos(res.html, page);
           return jsonRes({ ok: true, slug, videos: await attachBase64Thumbnails(parsed.videos, 'https://njavtv.com/', 8), pagination: parsed.pagination });
         }
+        const avSlug = resolve123avGenreSlug(slug);
+        const avUrl = new URL(`https://123av.com/ja/genres/${encodeURIComponent(avSlug)}`);
+        if (page > 1) avUrl.searchParams.set('page', String(page));
+        const avSort = resolve123avSort(sort);
+        if (avSort) avUrl.searchParams.set('sort', avSort);
+        const avRes = await fetchTargetPage(avUrl.toString(), request);
+        if (avRes.ok) {
+          const parsedAv = parse123avList(avRes.html, page);
+          if (parsedAv.videos.length > 0) {
+            return jsonRes({ ok: true, slug, viaFallback: '123av', videos: await attachBase64Thumbnails(parsedAv.videos, 'https://123av.com/', 8), pagination: parsedAv.pagination });
+          }
+        }
         const jUrl = page > 1 ? `https://javgg.net/genre/${encodeURIComponent(slug)}/page/${page}/` : `https://javgg.net/genre/${encodeURIComponent(slug)}/`;
         const jRes = await fetchTargetPage(jUrl, request);
         if (jRes.ok) {
           const parsed = parseJavggList(jRes.html, page);
           return jsonRes({ ok: true, slug, viaFallback: 'javgg', videos: await attachBase64Thumbnails(parsed.videos, 'https://javgg.net/', 8), pagination: parsed.pagination });
+        }
+        const rec = await browseMissavViaRecombee({ mode: 'genre', slug, page, sort });
+        if (rec.videos.length > 0) {
+          return jsonRes({ ok: true, slug, viaFallback: 'recombee', videos: await attachBase64Thumbnails(rec.videos, 'https://missav.ws/', 8), pagination: rec.pagination });
         }
         return jsonRes({ ok: false, cloudflareBlocked: res.cloudflareBlocked, error: res.error, targetUrl: target.toString() });
       }
@@ -1593,6 +2061,16 @@ export default {
         if (res.ok) {
           const parsed = parseNjavVideos(res.html, page);
           return jsonRes({ ok: true, query: q, videos: await attachBase64Thumbnails(parsed.videos, 'https://njavtv.com/', 8), pagination: parsed.pagination });
+        }
+        const avSearch = new URL('https://123av.com/ja/search');
+        avSearch.searchParams.set('keyword', q);
+        if (page > 1) avSearch.searchParams.set('page', String(page));
+        const avRes = await fetchTargetPage(avSearch.toString(), request);
+        if (avRes.ok) {
+          const parsedAv = parse123avList(avRes.html, page);
+          if (parsedAv.videos.length > 0) {
+            return jsonRes({ ok: true, query: q, viaFallback: '123av', videos: await attachBase64Thumbnails(parsedAv.videos, 'https://123av.com/', 8), pagination: parsedAv.pagination });
+          }
         }
         const jUrl = page > 1 ? `https://javgg.net/page/${page}/?s=${encodeURIComponent(q)}` : `https://javgg.net/?s=${encodeURIComponent(q)}`;
         const jRes = await fetchTargetPage(jUrl, request);
@@ -1736,6 +2214,49 @@ export default {
         });
       }
 
+      // --- NukiBooks ---
+      if (path === '/api/sites/nukibooks/list') {
+        const category = (url.searchParams.get('category') || '').trim();
+        const sortType = (url.searchParams.get('type') || '').trim();
+        const q = (url.searchParams.get('q') || '').trim();
+        const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10) || 1);
+
+        let target = 'https://nukibooks.com/';
+        if (q) {
+          const u = new URL('https://nukibooks.com/articles/search');
+          u.searchParams.set('keyword', q);
+          if (page > 1) u.searchParams.set('page', String(page));
+          target = u.toString();
+        } else if (category === 'trend') {
+          target = 'https://nukibooks.com/articles/trend';
+        } else if (category === 'rank') {
+          target = 'https://nukibooks.com/articles/rank';
+        } else if (/^[124]$/.test(category)) {
+          const u = new URL(`https://nukibooks.com/categories/${category}`);
+          if (sortType === 'popular') u.searchParams.set('type', 'popular');
+          if (page > 1) u.searchParams.set('page', String(page));
+          target = u.toString();
+        }
+
+        const res = await fetchTargetPage(target, request, ['nukibooks.com', 'www.nukibooks.com']);
+        if (!res.ok) return jsonRes({ ok: false, cloudflareBlocked: res.cloudflareBlocked, error: res.error, targetUrl: target });
+        const parsed = parseNukibooksList(res.html, page);
+        return jsonRes({ ok: true, items: await attachBase64Thumbnails(parsed.items, 'https://nukibooks.com/', 8), pagination: parsed.pagination });
+      }
+
+      if (path === '/api/sites/nukibooks/detail') {
+        const rawUrl = (url.searchParams.get('url') || '').trim();
+        const rawId = (url.searchParams.get('id') || '').trim();
+        const target = rawUrl || (/^\d+$/.test(rawId) ? `https://nukibooks.com/articles/${rawId}` : '');
+        if (!target) return jsonRes({ ok: false, error: '作品ページ URL または ID を指定してください' }, 400);
+        const v = validateExternalUrl(target, ['nukibooks.com', 'www.nukibooks.com']);
+        const res = await fetchTargetPage(v.toString(), request, ['nukibooks.com', 'www.nukibooks.com']);
+        if (!res.ok) return jsonRes({ ok: false, cloudflareBlocked: res.cloudflareBlocked, error: res.error, targetUrl: v.toString() });
+        const detail = parseNukibooksDetail(res.html, res.finalUrl);
+        const initialImages = await fetchImagesAsBase64Batch(detail.pageUrls.slice(0, 8), 'https://nukibooks.com/');
+        return jsonRes({ ok: true, manga: { ...detail, initialImages } });
+      }
+
       // --- Pashalism ---
       if (path === '/api/sites/pashalism/list') {
         const cat = (url.searchParams.get('category') || '').replace(/^\/+|\/+$/g, '');
@@ -1829,14 +2350,22 @@ export default {
           if (isMissav || isNjav) {
             const slugCandidate = slug || targetUrl.split('/').pop() || '';
             const code = extractVideoCode(slugCandidate);
-            const [meta, javggRes] = await Promise.all([
+            const [meta, avRes] = await Promise.all([
               lookupMissavMetaViaRecombee(slugCandidate),
-              resolveStreamsViaJavgg(slugCandidate),
+              resolveStreamsVia123av(slugCandidate),
             ]);
-            if (javggRes.streams.length > 0) {
-              let poster = meta?.poster || javggRes.detailFromJavgg.poster || '';
+            let streams = avRes.streams;
+            let javggRes = { streams: [], detailFromJavgg: {} };
+            if (streams.length === 0) {
+              javggRes = await resolveStreamsViaJavgg(slugCandidate);
+              streams = javggRes.streams;
+            }
+            if (streams.length > 0) {
+              const avDetail = avRes.detailFrom123av || {};
+              let poster = meta?.poster || avDetail.poster || javggRes.detailFromJavgg.poster || '';
               if (poster) {
-                const b64 = await fetchImageAsBase64(poster, 'https://missav.ws/');
+                const posterRef = poster.includes('123av.') ? 'https://123av.com/' : 'https://missav.ws/';
+                const b64 = await fetchImageAsBase64(poster, posterRef);
                 if (b64) poster = b64;
               }
               return jsonRes({
@@ -1845,16 +2374,16 @@ export default {
                 video: {
                   slug: slugCandidate || code.toLowerCase(),
                   code,
-                  title: meta?.title || javggRes.detailFromJavgg.title || code,
+                  title: meta?.title || avDetail.title || javggRes.detailFromJavgg.title || code,
                   poster,
-                  duration: meta?.duration || '',
-                  releaseDate: meta?.releaseDate || '',
-                  actresses: meta?.actresses || [],
-                  genres: meta?.genres?.length ? meta.genres : javggRes.detailFromJavgg.genres || [],
-                  maker: meta?.maker || '',
-                  description: '',
+                  duration: meta?.duration || avDetail.duration || '',
+                  releaseDate: meta?.releaseDate || avDetail.releaseDate || '',
+                  actresses: (meta?.actresses?.length ? meta.actresses : avDetail.actresses) || [],
+                  genres: (meta?.genres?.length ? meta.genres : avDetail.genres?.length ? avDetail.genres : javggRes.detailFromJavgg.genres) || [],
+                  maker: meta?.maker || avDetail.maker || '',
+                  description: avDetail.description || '',
                   sourceUrl: targetUrl,
-                  streams: javggRes.streams,
+                  streams,
                 },
               });
             }
@@ -1865,7 +2394,10 @@ export default {
         const host = new URL(res.finalUrl).hostname.toLowerCase();
         let detail;
         let imgRef = 'https://njavtv.com/';
-        if (host.includes('twrank.net')) {
+        if (host.includes('123av.')) {
+          detail = await parse123avDetail(res.html, res.finalUrl);
+          imgRef = 'https://123av.com/';
+        } else if (host.includes('twrank.net')) {
           detail = parseTwrankDetail(res.html, res.finalUrl);
           imgRef = 'https://twrank.net/';
         } else if (host.includes('pornhub.com')) {
@@ -1916,24 +2448,31 @@ export default {
           if (h.includes('missav.') || h.includes('njavtv.')) {
             const slugCandidate = v.pathname.split('/').filter(Boolean).pop() || '';
             const code = extractVideoCode(slugCandidate);
-            const [meta, javggRes] = await Promise.all([lookupMissavMetaViaRecombee(slugCandidate), resolveStreamsViaJavgg(slugCandidate)]);
-            if (javggRes.streams.length > 0) {
+            const [meta, avRes] = await Promise.all([lookupMissavMetaViaRecombee(slugCandidate), resolveStreamsVia123av(slugCandidate)]);
+            let streams = avRes.streams;
+            let javggRes = { streams: [], detailFromJavgg: {} };
+            if (streams.length === 0) {
+              javggRes = await resolveStreamsViaJavgg(slugCandidate);
+              streams = javggRes.streams;
+            }
+            if (streams.length > 0) {
+              const avDetail = avRes.detailFrom123av || {};
               return jsonRes({
                 ok: true,
                 mode: 'url',
                 video: {
                   slug: slugCandidate || code.toLowerCase(),
                   code,
-                  title: meta?.title || javggRes.detailFromJavgg.title || code,
-                  poster: meta?.poster || javggRes.detailFromJavgg.poster || '',
-                  duration: meta?.duration || '',
-                  releaseDate: meta?.releaseDate || '',
-                  actresses: meta?.actresses || [],
-                  genres: meta?.genres || [],
-                  maker: meta?.maker || '',
-                  description: '',
+                  title: meta?.title || avDetail.title || javggRes.detailFromJavgg.title || code,
+                  poster: meta?.poster || avDetail.poster || javggRes.detailFromJavgg.poster || '',
+                  duration: meta?.duration || avDetail.duration || '',
+                  releaseDate: meta?.releaseDate || avDetail.releaseDate || '',
+                  actresses: (meta?.actresses?.length ? meta.actresses : avDetail.actresses) || [],
+                  genres: (meta?.genres?.length ? meta.genres : avDetail.genres?.length ? avDetail.genres : javggRes.detailFromJavgg.genres) || [],
+                  maker: meta?.maker || avDetail.maker || '',
+                  description: avDetail.description || '',
                   sourceUrl: v.toString(),
-                  streams: javggRes.streams,
+                  streams,
                 },
                 genres: [],
                 videos: [],
@@ -1943,11 +2482,13 @@ export default {
           return jsonRes({ ok: false, cloudflareBlocked: res.cloudflareBlocked, error: res.error, targetUrl: v.toString() });
         }
         const host = new URL(res.finalUrl).hostname.toLowerCase();
-        const detail = host.includes('twrank.net')
-          ? parseTwrankDetail(res.html, res.finalUrl)
-          : host.includes('pornhub.com')
-            ? parsePornhubDetail(res.html, res.finalUrl)
-            : extractStreamsFromHtml(res.html, res.finalUrl);
+        const detail = host.includes('123av.')
+          ? await parse123avDetail(res.html, res.finalUrl)
+          : host.includes('twrank.net')
+            ? parseTwrankDetail(res.html, res.finalUrl)
+            : host.includes('pornhub.com')
+              ? parsePornhubDetail(res.html, res.finalUrl)
+              : extractStreamsFromHtml(res.html, res.finalUrl);
         return jsonRes({ ok: true, mode: 'url', video: detail, genres: [], videos: [] });
       }
 
@@ -1969,8 +2510,9 @@ export default {
       // --- HLS Proxy (with Referer/Origin + PNG-header strip) ---
       if (path === '/api/hls-proxy') {
         const target = validateExternalUrl(url.searchParams.get('url') || '');
+        const refRaw = (url.searchParams.get('ref') || '').trim();
         const hdrs = { 'User-Agent': request.headers.get('x-custom-ua') || DEFAULT_UA, Accept: '*/*' };
-        applyStreamHostHeaders(hdrs, target.toString());
+        applyStreamHostHeaders(hdrs, target.toString(), refRaw);
         const range = request.headers.get('range');
         if (range) hdrs.Range = range;
 
@@ -1984,7 +2526,7 @@ export default {
 
         if (isM3u8) {
           const text = new TextDecoder().decode(bytes);
-          return new Response(rewriteM3u8Manifest(text, finalUrl, workerOrigin), {
+          return new Response(rewriteM3u8Manifest(text, finalUrl, workerOrigin, refRaw), {
             status: r.status,
             headers: { 'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8', 'Cache-Control': 'no-cache', ...CORS_HEADERS },
           });
@@ -2006,8 +2548,9 @@ export default {
       // --- HLS Variants ---
       if (path === '/api/hls-variants') {
         const target = validateExternalUrl(url.searchParams.get('url') || '');
+        const refRaw = (url.searchParams.get('ref') || '').trim();
         const hdrs = { 'User-Agent': request.headers.get('x-custom-ua') || DEFAULT_UA };
-        applyStreamHostHeaders(hdrs, target.toString());
+        applyStreamHostHeaders(hdrs, target.toString(), refRaw);
         const r = await fetch(target.toString(), { headers: hdrs, redirect: 'follow' });
         if (!r.ok) return jsonRes({ ok: false, variants: [] });
         const text = await r.text();

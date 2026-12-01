@@ -2,7 +2,7 @@ import type { ActiveTab, SiteId } from '../types';
 
 interface PortalSiteCard {
   id: string;
-  category: 'VIDEO' | 'MANGA' | 'IMAGE' | 'TOOL';
+  category: 'VIDEO' | 'MANGA' | 'IMAGE' | 'NOVEL' | 'TOOL';
   name: string;
   description: string;
   siteId?: SiteId;
@@ -19,12 +19,44 @@ const PORTAL_CARDS: PortalSiteCard[] = [
     siteId: 'missav',
   },
   {
+    id: 'xvideos',
+    category: 'VIDEO',
+    name: 'XVideos',
+    description:
+      'xvideos.com の新着・検索からHLS (.m3u8) および高画質MP4ストリームを抽出して視聴・保存できます。',
+    siteId: 'xvideos',
+  },
+  {
+    id: 'jable',
+    category: 'VIDEO',
+    name: 'Jable.tv',
+    description:
+      'jable.tv の最新作品・検索からHLSストリームを抽出し、高画質プレイヤーで再生・MP4保存できます。',
+    siteId: 'jable',
+  },
+  {
+    id: 'xszav',
+    category: 'VIDEO',
+    name: 'XSZ-AV',
+    description:
+      'jp.xsz-av.com の無修正・AV作品を一覧・検索からストリーム再生・MP4保存できます。',
+    siteId: 'xszav',
+  },
+  {
     id: 'twrank',
     category: 'VIDEO',
     name: 'Twrank',
     description:
       'twrank.net のTwitter動画保存ランキング（日間・週間・月間・新着）をそのまま再生・保存できます。',
     siteId: 'twrank',
+  },
+  {
+    id: 'nijigazo',
+    category: 'IMAGE',
+    name: '虹画像',
+    description:
+      'niji-gazo.com の動画ストリーム再生および記事内画像のBase64ギャラリー閲覧に対応しています。',
+    siteId: 'nijigazo',
   },
   {
     id: 'momonga',
@@ -43,6 +75,14 @@ const PORTAL_CARDS: PortalSiteCard[] = [
     siteId: 'hitomi',
   },
   {
+    id: 'nukibooks',
+    category: 'MANGA',
+    name: 'NukiBooks',
+    description:
+      'nukibooks.com のエロ漫画・同人誌・アーティストCG（ランキング・人気・検索）をすべてBase64画像で閲覧できます。',
+    siteId: 'nukibooks',
+  },
+  {
     id: 'pashalism',
     category: 'IMAGE',
     name: 'ぱしゃりずむ',
@@ -57,6 +97,22 @@ const PORTAL_CARDS: PortalSiteCard[] = [
     description:
       'eropuru.com の特集・ジャンル・作品ギャラリーから全サンプル画像をBase64変換して高画質表示します。',
     siteId: 'eropuru',
+  },
+  {
+    id: 'hken',
+    category: 'NOVEL',
+    name: 'エチケン',
+    description:
+      'h-ken.net/txt の官能小説をランキング・キーワード検索から全文読込（挿絵Base64対応）し、TXT/HTML/EPUB等で保存できます。',
+    siteId: 'hken',
+  },
+  {
+    id: 'minh',
+    category: 'NOVEL',
+    name: 'みんなのエッチ体験',
+    description:
+      'min-h.com の体験談を検索・閲覧し、記事内画像のBase64埋込付きでTXT/HTML/EPUB/Markdown保存できます。',
+    siteId: 'minh',
   },
   {
     id: 'pornhub',

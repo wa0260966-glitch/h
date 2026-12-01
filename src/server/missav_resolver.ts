@@ -668,6 +668,392 @@ export async function resolveStreamsViaJavgg(
   return { streams: [], detailFromJavgg: {} };
 }
 
+export const NJAV_TO_123AV_GENRE: Record<string, string> = {
+  'big-breasts': 'big-tits',
+  'married-woman': 'married-womanhousewife',
+  'ntr': 'cuckold-cuckolded-ntr',
+  'cuckold': 'cuckold-cuckolded-ntr',
+  'titty-fuck': 'paizuri',
+  'blowjob': 'e22f5b4c15',
+  'exclusive-distribution': 'exclusive',
+  'threesome': 'threesome-foursome',
+  '3p-4p': 'threesome-foursome',
+  '巨乳': 'big-tits',
+  '中出し': 'creampie',
+  '人妻・主婦': 'married-womanhousewife',
+  '単体作品': 'solowork',
+  '美少女': 'beautiful-girl',
+  '痴女': 'slut',
+  'スレンダー': 'slender',
+  '女子校生': 'schoolgirl',
+  '素人': 'amateur',
+  '熟女': 'mature-woman',
+  '寝取り・寝取られ・NTR': 'cuckold-cuckolded-ntr',
+  'パイズリ': 'paizuri',
+  'フェラ': 'e22f5b4c15',
+  'コスプレ': 'cosplay',
+  '3P・4P': 'threesome-foursome',
+  '潮吹き': 'squirting',
+  '美乳': 'beautiful-breasts',
+  'ドラマ': 'drama',
+  '乱交': 'orgy',
+  '独占配信': 'exclusive',
+  '企画': 'planning',
+  'お姉さん': 'older-sister',
+  'OL': 'ol',
+  '女教師': 'female-teacher',
+  '看護婦・ナース': 'nurse',
+  '4K': '4k',
+  '主観': 'pov',
+};
+
+export const NJAV_SORT_TO_123AV: Record<string, string> = {
+  released_at: 'release_date',
+  today_views: 'today',
+  weekly_views: 'week',
+  monthly_views: 'month',
+  views: 'views',
+};
+
+export function resolve123avGenreSlug(slug: string): string {
+  const clean = decodeURIComponent(slug || '').trim();
+  return NJAV_TO_123AV_GENRE[clean] ?? NJAV_TO_123AV_GENRE[clean.toLowerCase()] ?? clean;
+}
+
+export function resolve123avSort(sort: string): string {
+  const clean = (sort || '').trim();
+  return NJAV_SORT_TO_123AV[clean] ?? clean;
+}
+
+export function parse123avGenresFromHtml(html: string): GenreItem[] {
+  const $ = cheerio.load(html);
+  const map = new Map<string, GenreItem>();
+
+  $('a[href*="/genres/"]').each((_i, el) => {
+    const href = $(el).attr('href') ?? '';
+    const gm = href.match(/\/genres\/([^/?#]+)/);
+    if (!gm) return;
+    const slug = decodeURIComponent(gm[1]);
+    if (!slug || slug === 'genres' || slug === 'all') return;
+    const rawText = $(el).text().replace(/\s+/g, ' ').trim();
+    const txt = rawText.normalize ? rawText.normalize('NFKC') : rawText;
+    if (!txt || txt.length > 80) return;
+    const trailing = txt.match(/^(.+?)\s+([\d,]+)$/);
+    const name = trailing ? trailing[1].trim() : txt;
+    const count = trailing ? trailing[2] : undefined;
+    if (!map.has(slug)) {
+      map.set(slug, {
+        slug,
+        name,
+        count,
+        url: `https://123av.com/ja/genres/${encodeURIComponent(slug)}`,
+      });
+    }
+  });
+
+  return Array.from(map.values());
+}
+
+export function parse123avListFromHtml(
+  html: string,
+  currentPage = 1,
+): { videos: VideoCardItem[]; pagination: PaginationInfo } {
+  const $ = cheerio.load(html);
+  const seen = new Set<string>();
+  const videos: VideoCardItem[] = [];
+
+  $('.card').each((_i, el) => {
+    const $card = $(el);
+    const $link = $card.find('a[href*="/v/"]').first();
+    const href = $link.attr('href') ?? '';
+    const m = href.match(/\/v\/([^/?#]+)/);
+    if (!m) return;
+
+    const slug = m[1];
+    if (seen.has(slug)) return;
+    seen.add(slug);
+
+    const $img = $card.find('img').first();
+    const rawThumb = $img.attr('data-src') || $img.attr('src') || '';
+    const thumb = rawThumb.startsWith('http')
+      ? rawThumb
+      : rawThumb.startsWith('/')
+        ? `https://123av.com${rawThumb}`
+        : '';
+
+    const rawTitle =
+      $card.find('.card__link').first().text().replace(/\s+/g, ' ').trim() ||
+      $img.attr('alt')?.trim() ||
+      slug.toUpperCase();
+    const title = rawTitle.normalize ? rawTitle.normalize('NFKC') : rawTitle;
+    const duration = $card.find('.card__dur').first().text().trim();
+    const code = extractVideoCode(slug);
+    const badge = slug.includes('-uncensored-leaked')
+      ? '無修正リーク'
+      : slug.includes('-uncensored')
+        ? '無修正'
+        : undefined;
+
+    videos.push({
+      slug,
+      code,
+      title,
+      thumbnail: thumb && isSafeHttpUrl(thumb) ? thumb : '',
+      duration,
+      url: `https://123av.com/ja/v/${encodeURIComponent(slug)}`,
+      badge,
+    });
+  });
+
+  let hasNext = $('a[rel="next"], a[aria-label="次へ"]').length > 0;
+  let maxPage = currentPage;
+  $('.pager a[href], .pager__input[max]').each((_i, el) => {
+    const maxAttr = $(el).attr('max');
+    if (maxAttr) {
+      const mp = Number.parseInt(maxAttr, 10);
+      if (Number.isFinite(mp) && mp > maxPage) maxPage = mp;
+    }
+    const href = $(el).attr('href') ?? '';
+    const pm = href.match(/[?&]page=(\d+)/);
+    if (pm) {
+      const p = Number.parseInt(pm[1], 10);
+      if (p > maxPage) maxPage = p;
+      if (p > currentPage) hasNext = true;
+    }
+  });
+
+  return {
+    videos,
+    pagination: {
+      currentPage,
+      hasNext,
+      hasPrev: currentPage > 1,
+      totalPages: maxPage > currentPage ? maxPage : undefined,
+    },
+  };
+}
+
+interface Av123Episode {
+  name?: string;
+  url?: string;
+}
+
+function parse123avEpisodes(html: string): Av123Episode[] {
+  const m = html.match(/x-data=["']player\(JSON\.parse\((['"])([\s\S]*?)\1\)/i);
+  if (!m) return [];
+  try {
+    const rawHtmlDecoded = m[2]
+      .replace(/&quot;/g, '"')
+      .replace(/&#0*39;/g, "'")
+      .replace(/&amp;/g, '&');
+    const jsUnescaped = rawHtmlDecoded.replace(/\\(u[0-9a-fA-F]{4}|\\|\/|'|")/g, (full, esc: string) => {
+      if (esc === '\\') return '\\';
+      if (esc === '/') return '/';
+      if (esc === "'") return "'";
+      if (esc === '"') return '"';
+      if (esc.charAt(0) === 'u') return String.fromCharCode(parseInt(esc.slice(1), 16));
+      return full;
+    });
+    const parsed = JSON.parse(jsUnescaped);
+    return Array.isArray(parsed) ? (parsed as Av123Episode[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function parse123avDetailFromHtml(
+  html: string,
+  sourceUrl: string,
+  fetchText: SimpleTextFetcher = defaultFetchText,
+): Promise<ExtractedVideoDetail> {
+  const $ = cheerio.load(html);
+  const slugMatch = sourceUrl.match(/\/v\/([^/?#]+)/);
+  const slug = slugMatch ? decodeURIComponent(slugMatch[1]) : 'stream';
+  const code = extractVideoCode(slug);
+
+  const rawTitle = (
+    $('h1.watch__title, h1').first().text().trim() ||
+    $('meta[property="og:title"]').attr('content')?.trim() ||
+    code
+  )
+    .replace(/\s*[—-]\s*123AV.*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const title = rawTitle.normalize ? rawTitle.normalize('NFKC') : rawTitle;
+
+  let duration = '';
+  let releaseDate = '';
+  const actresses: string[] = [];
+  let maker = '';
+  const genres: GenreItem[] = [];
+
+  $('.watch__info-row').each((_i, row) => {
+    const dt = $(row).find('dt').first().text().trim();
+    const $dd = $(row).find('dd').first();
+    if (dt === '発売日') {
+      releaseDate = $dd.text().trim();
+    } else if (dt === '再生時間') {
+      duration = $dd.text().trim();
+    } else if (dt === '出演者') {
+      $dd.find('a').each((_j, a) => {
+        const name = $(a).text().trim();
+        if (name && !actresses.includes(name)) actresses.push(name);
+      });
+    } else if (dt === 'メーカー') {
+      const mText = $dd.text().replace(/\s+/g, ' ').trim();
+      maker = mText.normalize ? mText.normalize('NFKC') : mText;
+    } else if (dt === 'ジャンル') {
+      $dd.find('a[href*="/genres/"]').each((_j, a) => {
+        const href = $(a).attr('href') ?? '';
+        const gm = href.match(/\/genres\/([^/?#]+)/);
+        const rawG = $(a).text().trim();
+        const name = rawG.normalize ? rawG.normalize('NFKC') : rawG;
+        if (gm && name && !genres.some((g) => g.slug === gm[1])) {
+          genres.push({
+            slug: decodeURIComponent(gm[1]),
+            name,
+            url: `https://123av.com/ja/genres/${encodeURIComponent(decodeURIComponent(gm[1]))}`,
+          });
+        }
+      });
+    }
+  });
+
+  const description = $('.watch__desc-text').first().text().replace(/\s+/g, ' ').trim();
+  const episodes = parse123avEpisodes(html);
+  let poster = '';
+  const streams: ExtractedStream[] = [];
+
+  for (let i = 0; i < Math.min(4, episodes.length); i++) {
+    const ep = episodes[i];
+    const embedUrl = ep.url?.trim() ?? '';
+    if (!isSafeHttpUrl(embedUrl)) continue;
+    try {
+      const parsedEmbed = new URL(embedUrl);
+      if (!poster) {
+        const pParam = parsedEmbed.searchParams.get('poster');
+        if (pParam && isSafeHttpUrl(pParam)) poster = pParam;
+      }
+      const hashMatch = parsedEmbed.pathname.match(/\/e\/([a-z0-9_]+)/i);
+      if (!hashMatch) continue;
+      const streamApi = new URL('/stream', parsedEmbed.origin);
+      parsedEmbed.searchParams.forEach((v, k) => {
+        streamApi.searchParams.set(k, v);
+      });
+      streamApi.searchParams.set('id', hashMatch[1]);
+
+      const streamRes = await fetchText(streamApi.toString(), {
+        Accept: 'application/json',
+        Referer: embedUrl,
+      });
+      if (!streamRes.ok || !streamRes.text) continue;
+      const payload = JSON.parse(streamRes.text) as {
+        status?: string;
+        media?: { stream?: string; vtt?: string };
+      };
+      const mediaUrl = payload.media?.stream?.trim() ?? '';
+      if (mediaUrl && isSafeHttpUrl(mediaUrl) && !streams.some((s) => s.url === mediaUrl)) {
+        streams.push({
+          label:
+            episodes.length > 1
+              ? `Part ${ep.name || i + 1} (自動 HD HLS)`
+              : '自動 (HD Multi-Bitrate HLS)',
+          quality: 'auto',
+          url: mediaUrl,
+          type: /\.mp4(\?|$)/i.test(mediaUrl) ? 'mp4' : 'hls',
+          sourceType: 'master',
+          referer: `${parsedEmbed.origin}/`,
+        });
+      }
+    } catch {
+      // Ignore individual episode resolution error
+    }
+  }
+
+  return {
+    slug,
+    code,
+    title: title || code,
+    poster,
+    duration,
+    releaseDate,
+    actresses,
+    genres,
+    maker,
+    description,
+    sourceUrl,
+    streams,
+  };
+}
+
+export async function resolveStreamsVia123av(
+  slugOrUrl: string,
+  fetchText: SimpleTextFetcher = defaultFetchText,
+): Promise<{
+  streams: ExtractedStream[];
+  detailFrom123av: Partial<ExtractedVideoDetail>;
+}> {
+  const cleanCode = extractVideoCode(slugOrUrl);
+  const candidates: string[] = [];
+
+  if (slugOrUrl.startsWith('https://123av.com/') || slugOrUrl.startsWith('https://www.123av.com/')) {
+    candidates.push(slugOrUrl);
+  } else {
+    const slugPart = slugOrUrl
+      .replace(/^https?:\/\/[^/]+/, '')
+      .replace(/^\/(?:dm\d+\/)?(?:ja|en|cn)\//, '')
+      .replace(/^v\//, '')
+      .replace(/^\/+|\/+$/g, '')
+      .toLowerCase();
+    if (slugPart && !slugPart.includes('/')) {
+      const normalized = slugPart.replace(/-uncensored-leak(?:-aaa\d+)?$/i, '-uncensored-leaked');
+      candidates.push(`https://123av.com/ja/v/${encodeURIComponent(normalized)}`);
+      const codeSlug = cleanCode.toLowerCase();
+      if (codeSlug && codeSlug !== normalized) {
+        candidates.push(`https://123av.com/ja/v/${encodeURIComponent(codeSlug)}`);
+      }
+    }
+  }
+
+  const tryCandidate = async (pageUrl: string) => {
+    const res = await fetchText(pageUrl, { Referer: 'https://123av.com/' });
+    if (!res.ok || !res.text || !res.text.includes('player(')) return null;
+    const detail = await parse123avDetailFromHtml(res.text, res.finalUrl || pageUrl, fetchText);
+    if (detail.streams.length > 0) return detail;
+    return null;
+  };
+
+  for (const c of candidates) {
+    const detail = await tryCandidate(c);
+    if (detail) {
+      return { streams: detail.streams, detailFrom123av: detail };
+    }
+  }
+
+  const searchRes = await fetchText(
+    `https://123av.com/ja/search?keyword=${encodeURIComponent(cleanCode)}`,
+    { Referer: 'https://123av.com/' },
+  );
+  if (searchRes.ok && searchRes.text) {
+    const parsed = parse123avListFromHtml(searchRes.text, 1);
+    const codeLower = cleanCode.toLowerCase();
+    const sorted = [...parsed.videos].sort((a, b) => {
+      const aScore = a.slug.toLowerCase() === codeLower ? 0 : a.code.toLowerCase() === codeLower ? 1 : 2;
+      const bScore = b.slug.toLowerCase() === codeLower ? 0 : b.code.toLowerCase() === codeLower ? 1 : 2;
+      return aScore - bScore;
+    });
+    for (const v of sorted.slice(0, 2)) {
+      if (candidates.includes(v.url)) continue;
+      const detail = await tryCandidate(v.url);
+      if (detail) {
+        return { streams: detail.streams, detailFrom123av: detail };
+      }
+    }
+  }
+
+  return { streams: [], detailFrom123av: {} };
+}
+
 /**
  * Some HLS hosts (e.g. earnvidjavgg) prepend a fake 1x1 PNG header (67-70 bytes)
  * right before raw MPEG-TS packets (0x47 sync byte every 188 bytes).

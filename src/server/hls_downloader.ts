@@ -257,7 +257,13 @@ export async function streamHlsDownload(options: {
     reqHeaders.Origin = `https://${targetHost}`;
   } else if (
     targetHost.includes('sadie-shop') ||
-    targetHost.includes('skylar-shop')
+    targetHost.includes('skylar-shop') ||
+    targetHost.includes('wildfreespirit') ||
+    targetHost.includes('deepfreespace') ||
+    targetHost.includes('parker-shop') ||
+    targetHost.includes('hannah-store') ||
+    targetHost.includes('strongtrueheart') ||
+    /\/oo\d+\//i.test(targetUrl)
   ) {
     reqHeaders.Referer = 'https://sadie-shop.site/';
     reqHeaders.Origin = 'https://sadie-shop.site';

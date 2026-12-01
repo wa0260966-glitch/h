@@ -42,6 +42,38 @@ export interface MangaDetail {
   referer?: string;
 }
 
+export interface NovelBlock {
+  type: 'text' | 'image';
+  text?: string;
+  url?: string;
+  base64?: string;
+}
+
+export interface NovelCardItem {
+  id: string;
+  site: 'hken' | 'minh';
+  title: string;
+  author?: string;
+  category?: string;
+  excerpt?: string;
+  date?: string;
+  thumbnail?: string;
+  url: string;
+  readTime?: string;
+}
+
+export interface NovelDetail {
+  id: string;
+  site: 'hken' | 'minh';
+  title: string;
+  author?: string;
+  category?: string;
+  date?: string;
+  url: string;
+  tags: string[];
+  blocks: NovelBlock[];
+}
+
 export interface PaginationInfo {
   currentPage: number;
   hasNext: boolean;
@@ -55,6 +87,7 @@ export interface ExtractedStream {
   url: string;
   type: 'hls' | 'mp4';
   sourceType: 'master' | 'variant' | 'direct';
+  referer?: string;
 }
 
 export interface ExtractedVideoDetail {
@@ -81,17 +114,25 @@ export interface ConnectionConfig {
 export type SiteId =
   | 'missav'
   | 'njavtv'
+  | 'xvideos'
+  | 'jable'
+  | 'xszav'
   | 'twrank'
   | 'pornhub'
   | 'momonga'
   | 'hitomi'
+  | 'nukibooks'
   | 'pashalism'
-  | 'eropuru';
+  | 'eropuru'
+  | 'nijigazo'
+  | 'hken'
+  | 'minh';
 
 export type ActiveTab =
   | 'portal'
   | 'browse'
   | 'manga'
+  | 'novel'
   | 'player'
   | 'downloads'
   | 'settings';

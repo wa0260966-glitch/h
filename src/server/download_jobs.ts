@@ -6,9 +6,17 @@ import path from 'node:path';
 import muxjs from 'mux.js';
 import { extractStreamsFromHtml } from './extractor.ts';
 import {
+  parseJableDetailFromHtml,
+  parseNijigazoDetailFromHtml,
   parsePornhubDetailFromHtml,
   parseTwrankDetailFromHtml,
+  parseXszavDetailFromHtml,
+  parseXvideosDetailFromHtml,
 } from './site_parsers.ts';
+import {
+  resolveStreamsVia123av,
+  resolveStreamsViaJavgg,
+} from './missav_resolver.ts';
 import {
   bridgeFetchBinary,
   DEFAULT_USER_AGENT,
@@ -198,6 +206,43 @@ async function runJob(job: InternalDownloadJob): Promise<void> {
       } else if (host.includes('missav')) {
         h.Referer = 'https://missav.ws/';
         h.Origin = 'https://missav.ws';
+      } else if (host.includes('xvideos')) {
+        h.Referer = 'https://www.xvideos.com/';
+        h.Origin = 'https://www.xvideos.com';
+      } else if (host.includes('jable.tv')) {
+        h.Referer = 'https://jable.tv/';
+        h.Origin = 'https://jable.tv';
+      } else if (host.includes('xsz-av.com')) {
+        h.Referer = 'https://jp.xsz-av.com/';
+        h.Origin = 'https://jp.xsz-av.com';
+      } else if (host.includes('niji-gazo.com')) {
+        h.Referer = 'https://niji-gazo.com/';
+        h.Origin = 'https://niji-gazo.com';
+      } else if (
+        host.includes('f4splay') ||
+        host.includes('f4stream') ||
+        host.includes('f4jav') ||
+        host.includes('.f4s.') ||
+        host.endsWith('.f4s.top') ||
+        host === 'f4s.top'
+      ) {
+        h.Referer = 'https://f4jav.xyz/';
+        h.Origin = 'https://f4jav.xyz';
+      } else if (host.includes('earnvid') || host.includes('streamhg')) {
+        h.Referer = `https://${host}/`;
+        h.Origin = `https://${host}`;
+      } else if (
+        host.includes('sadie-shop') ||
+        host.includes('skylar-shop') ||
+        host.includes('wildfreespirit') ||
+        host.includes('deepfreespace') ||
+        host.includes('parker-shop') ||
+        host.includes('hannah-store') ||
+        host.includes('strongtrueheart') ||
+        /\/oo\d+\//i.test(u)
+      ) {
+        h.Referer = 'https://sadie-shop.site/';
+        h.Origin = 'https://sadie-shop.site';
       }
     } catch {
       // ignore invalid URL
@@ -228,30 +273,71 @@ async function runJob(job: InternalDownloadJob): Promise<void> {
 
       job.status = 'resolving';
       const pageRes = await fetchTargetPage(resolveTargetUrl, job.fetchOpts);
-      if (!pageRes.ok) {
-        throw new Error(pageRes.error || '動画ページの取得に失敗しました');
-      }
+      const jobBridgeText = async (u: string, hdrs: Record<string, string> = {}) => {
+        const r = await bridgeFetchBinary(u, { 'User-Agent': ua, ...hdrs }, { timeoutSec: 12, maxBytes: 4 * 1024 * 1024 });
+        return { ok: r.ok, status: r.status, text: r.buffer.toString('utf8'), finalUrl: r.finalUrl };
+      };
 
-      const finalHost = new URL(pageRes.finalUrl).hostname.toLowerCase();
       let detail;
-      if (finalHost.includes('twrank.net')) {
-        detail = parseTwrankDetailFromHtml(pageRes.html, pageRes.finalUrl);
-      } else if (finalHost.includes('pornhub.com')) {
-        detail = parsePornhubDetailFromHtml(pageRes.html, pageRes.finalUrl);
-        for (let attempt = 0; attempt < 6; attempt++) {
-          const cand = detail.streams[0];
-          if (!cand || !cand.url.includes('hv-h.phncdn.com')) break;
-          const probe = await bridgeFetchBinary(cand.url, reqHeaders, {
-            timeoutSec: 6,
-            maxBytes: 512 * 1024,
-          });
-          if (probe.ok) break;
-          const retryPage = await fetchTargetPage(resolveTargetUrl, job.fetchOpts);
-          if (!retryPage.ok) break;
-          detail = parsePornhubDetailFromHtml(retryPage.html, retryPage.finalUrl);
+      if (!pageRes.ok) {
+        const pageHost = new URL(resolveTargetUrl).hostname.toLowerCase();
+        if (pageHost.includes('jable.tv') || pageHost.includes('xsz-av.com') || pageHost.includes('missav.') || pageHost.includes('njavtv.')) {
+          const slugCandidate = job.code || job.slug || resolveTargetUrl.split('/').filter(Boolean).pop() || '';
+          const [avRes, javggRes] = await Promise.all([
+            resolveStreamsVia123av(slugCandidate, jobBridgeText),
+            resolveStreamsViaJavgg(slugCandidate, jobBridgeText),
+          ]);
+          const fallbackStreams = [...avRes.streams, ...javggRes.streams];
+          if (fallbackStreams.length > 0) {
+            detail = {
+              slug: slugCandidate,
+              code: job.code || slugCandidate.toUpperCase(),
+              title: job.title || slugCandidate,
+              poster: '',
+              duration: '',
+              releaseDate: '',
+              actresses: [],
+              genres: [],
+              maker: '',
+              description: '',
+              sourceUrl: resolveTargetUrl,
+              streams: fallbackStreams,
+            };
+          } else {
+            throw new Error(pageRes.error || '動画ページの取得に失敗しました');
+          }
+        } else {
+          throw new Error(pageRes.error || '動画ページの取得に失敗しました');
         }
       } else {
-        detail = extractStreamsFromHtml(pageRes.html, pageRes.finalUrl);
+        const finalHost = new URL(pageRes.finalUrl).hostname.toLowerCase();
+        if (finalHost.includes('twrank.net')) {
+          detail = parseTwrankDetailFromHtml(pageRes.html, pageRes.finalUrl);
+        } else if (finalHost.includes('pornhub.com')) {
+          detail = parsePornhubDetailFromHtml(pageRes.html, pageRes.finalUrl);
+          for (let attempt = 0; attempt < 6; attempt++) {
+            const cand = detail.streams[0];
+            if (!cand || !cand.url.includes('hv-h.phncdn.com')) break;
+            const probe = await bridgeFetchBinary(cand.url, reqHeaders, {
+              timeoutSec: 6,
+              maxBytes: 512 * 1024,
+            });
+            if (probe.ok) break;
+            const retryPage = await fetchTargetPage(resolveTargetUrl, job.fetchOpts);
+            if (!retryPage.ok) break;
+            detail = parsePornhubDetailFromHtml(retryPage.html, retryPage.finalUrl);
+          }
+        } else if (finalHost.includes('xvideos.com')) {
+          detail = parseXvideosDetailFromHtml(pageRes.html, pageRes.finalUrl);
+        } else if (finalHost.includes('jable.tv')) {
+          detail = parseJableDetailFromHtml(pageRes.html, pageRes.finalUrl);
+        } else if (finalHost.includes('xsz-av.com')) {
+          detail = parseXszavDetailFromHtml(pageRes.html, pageRes.finalUrl);
+        } else if (finalHost.includes('niji-gazo.com')) {
+          detail = parseNijigazoDetailFromHtml(pageRes.html, pageRes.finalUrl).video;
+        } else {
+          detail = extractStreamsFromHtml(pageRes.html, pageRes.finalUrl);
+        }
       }
 
       const primary = detail.streams[0];

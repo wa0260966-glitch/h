@@ -14,8 +14,10 @@ import { CloudflareNotice } from './components/CloudflareNotice';
 import { DownloadsView } from './components/DownloadsView';
 import { HlsPlayer } from './components/HlsPlayer';
 import { MangaReader } from './components/MangaReader';
+import { NovelReader } from './components/NovelReader';
 import { PortalView } from './components/PortalView';
 import { SiteBrowserView } from './components/SiteBrowserView';
+import { StudyPortal } from './components/StudyPortal';
 import { TermsGate } from './components/TermsGate';
 import { useDownloadManager } from './hooks/useDownloadManager';
 import {
@@ -31,6 +33,8 @@ import type {
   GenreItem,
   MangaCardItem,
   MangaDetail,
+  NovelCardItem,
+  NovelDetail,
   PaginationInfo,
   SiteId,
   VideoCardItem,
@@ -55,6 +59,7 @@ function loadInitialFlag(key: string): boolean {
 }
 
 export default function App() {
+  const [authToken, setAuthToken] = useState<string>('');
   const [ageVerified, setAgeVerified] = useState<boolean>(() =>
     loadInitialFlag(AGE_STORAGE_KEY),
   );
@@ -128,6 +133,15 @@ export default function App() {
   const [hitomiPagination, setHitomiPagination] = useState<PaginationInfo>(EMPTY_PAGINATION);
   const [loadingHitomi, setLoadingHitomi] = useState(false);
 
+  // NukiBooks state
+  const [nukibooksLoaded, setNukibooksLoaded] = useState(false);
+  const [nukibooksCategory, setNukibooksCategory] = useState('');
+  const [nukibooksType, setNukibooksType] = useState('');
+  const [nukibooksQuery, setNukibooksQuery] = useState('');
+  const [nukibooksItems, setNukibooksItems] = useState<MangaCardItem[]>([]);
+  const [nukibooksPagination, setNukibooksPagination] = useState<PaginationInfo>(EMPTY_PAGINATION);
+  const [loadingNukibooks, setLoadingNukibooks] = useState(false);
+
   // pashalism state
   const [pashalismLoaded, setPashalismLoaded] = useState(false);
   const [pashalismCategory, setPashalismCategory] = useState('');
@@ -146,12 +160,61 @@ export default function App() {
   const [eropuruPagination, setEropuruPagination] = useState<PaginationInfo>(EMPTY_PAGINATION);
   const [loadingEropuru, setLoadingEropuru] = useState(false);
 
+  // XVideos state
+  const [xvideosLoaded, setXvideosLoaded] = useState(false);
+  const [xvideosQuery, setXvideosQuery] = useState('');
+  const [xvideosVideos, setXvideosVideos] = useState<VideoCardItem[]>([]);
+  const [xvideosPagination, setXvideosPagination] = useState<PaginationInfo>(EMPTY_PAGINATION);
+  const [loadingXvideos, setLoadingXvideos] = useState(false);
+
+  // Jable.tv state
+  const [jableLoaded, setJableLoaded] = useState(false);
+  const [jableQuery, setJableQuery] = useState('');
+  const [jableVideos, setJableVideos] = useState<VideoCardItem[]>([]);
+  const [jablePagination, setJablePagination] = useState<PaginationInfo>(EMPTY_PAGINATION);
+  const [loadingJable, setLoadingJable] = useState(false);
+
+  // XSZ-AV state
+  const [xszavLoaded, setXszavLoaded] = useState(false);
+  const [xszavQuery, setXszavQuery] = useState('');
+  const [xszavVideos, setXszavVideos] = useState<VideoCardItem[]>([]);
+  const [xszavPagination, setXszavPagination] = useState<PaginationInfo>(EMPTY_PAGINATION);
+  const [loadingXszav, setLoadingXszav] = useState(false);
+
+  // nijigazo state
+  const [nijigazoLoaded, setNijigazoLoaded] = useState(false);
+  const [nijigazoQuery, setNijigazoQuery] = useState('');
+  const [nijigazoItems, setNijigazoItems] = useState<MangaCardItem[]>([]);
+  const [nijigazoPagination, setNijigazoPagination] = useState<PaginationInfo>(EMPTY_PAGINATION);
+  const [loadingNijigazo, setLoadingNijigazo] = useState(false);
+
+  // hken state
+  const [hkenLoaded, setHkenLoaded] = useState(false);
+  const [hkenMode, setHkenMode] = useState('new');
+  const [hkenQuery, setHkenQuery] = useState('');
+  const [hkenItems, setHkenItems] = useState<NovelCardItem[]>([]);
+  const [hkenPagination, setHkenPagination] = useState<PaginationInfo>(EMPTY_PAGINATION);
+  const [loadingHken, setLoadingHken] = useState(false);
+
+  // minh state
+  const [minhLoaded, setMinhLoaded] = useState(false);
+  const [minhCategory, setMinhCategory] = useState('');
+  const [minhQuery, setMinhQuery] = useState('');
+  const [minhItems, setMinhItems] = useState<NovelCardItem[]>([]);
+  const [minhPagination, setMinhPagination] = useState<PaginationInfo>(EMPTY_PAGINATION);
+  const [loadingMinh, setLoadingMinh] = useState(false);
+
   // Shared Base64 gallery reader state
   const [lastGallerySite, setLastGallerySite] = useState<
-    'momonga' | 'hitomi' | 'pashalism' | 'eropuru'
+    'momonga' | 'hitomi' | 'nukibooks' | 'pashalism' | 'eropuru' | 'nijigazo'
   >('momonga');
   const [activeManga, setActiveManga] = useState<MangaDetail | null>(null);
   const [loadingMangaDetail, setLoadingMangaDetail] = useState(false);
+
+  // Shared Novel reader state
+  const [lastNovelSite, setLastNovelSite] = useState<'hken' | 'minh'>('hken');
+  const [activeNovel, setActiveNovel] = useState<NovelDetail | null>(null);
+  const [loadingNovelDetail, setLoadingNovelDetail] = useState(false);
 
   // Player state
   const [activeVideo, setActiveVideo] = useState<ExtractedVideoDetail | null>(null);
@@ -164,6 +227,9 @@ export default function App() {
 
   const buildHeaders = useCallback((): Record<string, string> => {
     const headers: Record<string, string> = {};
+    if (authToken) {
+      headers.Authorization = `Bearer ${authToken}`;
+    }
     if (config.flareSolverrUrl.trim()) {
       headers['x-flaresolverr-url'] = config.flareSolverrUrl.trim();
     }
@@ -171,7 +237,7 @@ export default function App() {
       headers['x-custom-ua'] = config.userAgent.trim();
     }
     return headers;
-  }, [config]);
+  }, [authToken, config]);
 
   const apiUrl = useCallback(
     (path: string) => buildApiUrl(path, config.apiBaseUrl),
@@ -190,9 +256,14 @@ export default function App() {
     [apiUrl, config.apiBaseUrl],
   );
 
-  const downloadManager = useDownloadManager(buildHeaders);
+  const downloadManager = useDownloadManager(buildHeaders, Boolean(authToken));
 
   useEffect(() => {
+    document.title = authToken ? 'MIST' : '中学・学習サイト';
+  }, [authToken]);
+
+  useEffect(() => {
+    if (!authToken) return;
     fetch(apiUrl('/api/health'))
       .then((r) => r.json())
       .then((data: { hasServerFlareSolverr?: boolean }) => {
@@ -201,7 +272,7 @@ export default function App() {
       .catch(() => {
         // Ignore initial health check failure
       });
-  }, [apiUrl]);
+  }, [apiUrl, authToken]);
 
   const readApiJson = async (res: Response) => {
     const rawText = await res.text();
@@ -585,6 +656,56 @@ export default function App() {
     [fetchApi, buildHeaders],
   );
 
+  const loadNukibooks = useCallback(
+    async (opts: { category?: string; type?: string; q?: string; page?: number }) => {
+      const category = opts.category ?? '';
+      const sortType = opts.type ?? '';
+      const q = (opts.q ?? '').trim();
+      const page = opts.page ?? 1;
+
+      setNukibooksLoaded(true);
+      setNukibooksCategory(category);
+      setNukibooksType(sortType);
+      setNukibooksQuery(q);
+      setLoadingNukibooks(true);
+      setCfBlock(null);
+      setErrorMessage('');
+
+      try {
+        const params = new URLSearchParams({ page: String(page) });
+        if (category) params.set('category', category);
+        if (sortType) params.set('type', sortType);
+        if (q) params.set('q', q);
+
+        const res = await fetchApi(`/api/sites/nukibooks/list?${params.toString()}`, {
+          headers: buildHeaders(),
+        });
+        const data = await readApiJson(res);
+
+        if (!res.ok || !data.ok) {
+          if (data.cloudflareBlocked) {
+            setCfBlock({ message: data.error, targetUrl: data.targetUrl });
+          } else {
+            setErrorMessage(data.error || 'NukiBooks の取得に失敗しました');
+          }
+          return;
+        }
+
+        setNukibooksItems(data.items ?? []);
+        setNukibooksPagination(
+          data.pagination ?? { currentPage: page, hasNext: false, hasPrev: page > 1 },
+        );
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error ? err.message : 'NukiBooks の通信に失敗しました',
+        );
+      } finally {
+        setLoadingNukibooks(false);
+      }
+    },
+    [fetchApi, buildHeaders],
+  );
+
   const loadPashalism = useCallback(
     async (opts: { category?: string; q?: string; page?: number }) => {
       const category = opts.category ?? '';
@@ -678,10 +799,251 @@ export default function App() {
     [apiUrl, buildHeaders],
   );
 
+  const loadXvideos = useCallback(
+    async (opts: { q?: string; page?: number }) => {
+      const q = (opts.q ?? '').trim();
+      const page = opts.page ?? 1;
+
+      setXvideosLoaded(true);
+      setXvideosQuery(q);
+      setLoadingXvideos(true);
+      setCfBlock(null);
+      setErrorMessage('');
+
+      try {
+        const params = new URLSearchParams({ page: String(page) });
+        if (q) params.set('q', q);
+        const res = await fetchApi(`/api/sites/xvideos/list?${params.toString()}`, {
+          headers: buildHeaders(),
+        });
+        const data = await readApiJson(res);
+        if (!res.ok || !data.ok) {
+          if (data.cloudflareBlocked) {
+            setCfBlock({ message: data.error, targetUrl: data.targetUrl });
+          } else {
+            setErrorMessage(data.error || 'XVideos の取得に失敗しました');
+          }
+          return;
+        }
+        setXvideosVideos(data.videos ?? []);
+        setXvideosPagination(
+          data.pagination ?? { currentPage: page, hasNext: false, hasPrev: page > 1 },
+        );
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'XVideos の通信に失敗しました');
+      } finally {
+        setLoadingXvideos(false);
+      }
+    },
+    [fetchApi, buildHeaders],
+  );
+
+  const loadJable = useCallback(
+    async (opts: { q?: string; page?: number }) => {
+      const q = (opts.q ?? '').trim();
+      const page = opts.page ?? 1;
+
+      setJableLoaded(true);
+      setJableQuery(q);
+      setLoadingJable(true);
+      setCfBlock(null);
+      setErrorMessage('');
+
+      try {
+        const params = new URLSearchParams({ page: String(page) });
+        if (q) params.set('q', q);
+        const res = await fetchApi(`/api/sites/jable/list?${params.toString()}`, {
+          headers: buildHeaders(),
+        });
+        const data = await readApiJson(res);
+        if (!res.ok || !data.ok) {
+          if (data.cloudflareBlocked) {
+            setCfBlock({ message: data.error, targetUrl: data.targetUrl });
+          } else {
+            setErrorMessage(data.error || 'Jable.tv の取得に失敗しました');
+          }
+          return;
+        }
+        setJableVideos(data.videos ?? []);
+        setJablePagination(
+          data.pagination ?? { currentPage: page, hasNext: false, hasPrev: page > 1 },
+        );
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Jable.tv の通信に失敗しました');
+      } finally {
+        setLoadingJable(false);
+      }
+    },
+    [fetchApi, buildHeaders],
+  );
+
+  const loadXszav = useCallback(
+    async (opts: { q?: string; page?: number }) => {
+      const q = (opts.q ?? '').trim();
+      const page = opts.page ?? 1;
+
+      setXszavLoaded(true);
+      setXszavQuery(q);
+      setLoadingXszav(true);
+      setCfBlock(null);
+      setErrorMessage('');
+
+      try {
+        const params = new URLSearchParams({ page: String(page) });
+        if (q) params.set('q', q);
+        const res = await fetchApi(`/api/sites/xszav/list?${params.toString()}`, {
+          headers: buildHeaders(),
+        });
+        const data = await readApiJson(res);
+        if (!res.ok || !data.ok) {
+          if (data.cloudflareBlocked) {
+            setCfBlock({ message: data.error, targetUrl: data.targetUrl });
+          } else {
+            setErrorMessage(data.error || 'XSZ-AV の取得に失敗しました');
+          }
+          return;
+        }
+        setXszavVideos(data.videos ?? []);
+        setXszavPagination(
+          data.pagination ?? { currentPage: page, hasNext: false, hasPrev: page > 1 },
+        );
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'XSZ-AV の通信に失敗しました');
+      } finally {
+        setLoadingXszav(false);
+      }
+    },
+    [fetchApi, buildHeaders],
+  );
+
+  const loadNijigazo = useCallback(
+    async (opts: { q?: string; page?: number }) => {
+      const q = (opts.q ?? '').trim();
+      const page = opts.page ?? 1;
+
+      setNijigazoLoaded(true);
+      setNijigazoQuery(q);
+      setLoadingNijigazo(true);
+      setCfBlock(null);
+      setErrorMessage('');
+
+      try {
+        const params = new URLSearchParams({ page: String(page) });
+        if (q) params.set('q', q);
+        const res = await fetchApi(`/api/sites/nijigazo/list?${params.toString()}`, {
+          headers: buildHeaders(),
+        });
+        const data = await readApiJson(res);
+        if (!res.ok || !data.ok) {
+          if (data.cloudflareBlocked) {
+            setCfBlock({ message: data.error, targetUrl: data.targetUrl });
+          } else {
+            setErrorMessage(data.error || '虹画像の取得に失敗しました');
+          }
+          return;
+        }
+        setNijigazoItems(data.items ?? []);
+        setNijigazoPagination(
+          data.pagination ?? { currentPage: page, hasNext: false, hasPrev: page > 1 },
+        );
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : '虹画像の通信に失敗しました');
+      } finally {
+        setLoadingNijigazo(false);
+      }
+    },
+    [fetchApi, buildHeaders],
+  );
+
+  const loadHken = useCallback(
+    async (opts: { mode?: string; q?: string; page?: number }) => {
+      const mode = opts.mode ?? 'new';
+      const q = (opts.q ?? '').trim();
+      const page = opts.page ?? 1;
+
+      setHkenLoaded(true);
+      setHkenMode(mode);
+      setHkenQuery(q);
+      setLoadingHken(true);
+      setCfBlock(null);
+      setErrorMessage('');
+
+      try {
+        const params = new URLSearchParams({ mode, page: String(page) });
+        if (q) params.set('q', q);
+        const res = await fetchApi(`/api/sites/hken/list?${params.toString()}`, {
+          headers: buildHeaders(),
+        });
+        const data = await readApiJson(res);
+        if (!res.ok || !data.ok) {
+          setErrorMessage(data.error || 'エチケンの取得に失敗しました');
+          return;
+        }
+        setHkenItems(data.items ?? []);
+        setHkenPagination(
+          data.pagination ?? { currentPage: page, hasNext: false, hasPrev: page > 1 },
+        );
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'エチケンの通信に失敗しました');
+      } finally {
+        setLoadingHken(false);
+      }
+    },
+    [fetchApi, buildHeaders],
+  );
+
+  const loadMinh = useCallback(
+    async (opts: { category?: string; q?: string; page?: number }) => {
+      const category = opts.category ?? '';
+      const q = (opts.q ?? '').trim();
+      const page = opts.page ?? 1;
+
+      setMinhLoaded(true);
+      setMinhCategory(category);
+      setMinhQuery(q);
+      setLoadingMinh(true);
+      setCfBlock(null);
+      setErrorMessage('');
+
+      try {
+        const params = new URLSearchParams({ page: String(page) });
+        if (category) params.set('category', category);
+        if (q) params.set('q', q);
+        const res = await fetchApi(`/api/sites/minh/list?${params.toString()}`, {
+          headers: buildHeaders(),
+        });
+        const data = await readApiJson(res);
+        if (!res.ok || !data.ok) {
+          if (data.cloudflareBlocked) {
+            setCfBlock({ message: data.error, targetUrl: data.targetUrl });
+          } else {
+            setErrorMessage(data.error || 'min-h.com の取得に失敗しました');
+          }
+          return;
+        }
+        setMinhItems(data.items ?? []);
+        setMinhPagination(
+          data.pagination ?? { currentPage: page, hasNext: false, hasPrev: page > 1 },
+        );
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'min-h.com の通信に失敗しました');
+      } finally {
+        setLoadingMinh(false);
+      }
+    },
+    [fetchApi, buildHeaders],
+  );
+
   const ensureSiteLoaded = useCallback(
     (site: SiteId) => {
       if (site === 'missav' && !missavLoaded) {
         void loadMissav({ mode: 'genres', page: 2 });
+      } else if (site === 'xvideos' && !xvideosLoaded) {
+        void loadXvideos({ page: 1 });
+      } else if (site === 'jable' && !jableLoaded) {
+        void loadJable({ page: 1 });
+      } else if (site === 'xszav' && !xszavLoaded) {
+        void loadXszav({ page: 1 });
       } else if (site === 'twrank' && !twrankLoaded) {
         void loadTwrank('daily', 1);
       } else if (site === 'pornhub' && !pornhubLoaded) {
@@ -690,30 +1052,52 @@ export default function App() {
         void loadMomonga({ category: 'chin', page: 1 });
       } else if (site === 'hitomi' && !hitomiLoaded) {
         void loadHitomi({ category: 'index', page: 1 });
+      } else if (site === 'nukibooks' && !nukibooksLoaded) {
+        void loadNukibooks({ category: '', type: '', page: 1 });
       } else if (site === 'pashalism' && !pashalismLoaded) {
         void loadPashalism({ category: '', page: 1 });
       } else if (site === 'eropuru' && !eropuruLoaded) {
         void loadEropuru({ path: '/', p: 1, s: '' });
+      } else if (site === 'nijigazo' && !nijigazoLoaded) {
+        void loadNijigazo({ page: 1 });
+      } else if (site === 'hken' && !hkenLoaded) {
+        void loadHken({ mode: 'new', page: 1 });
+      } else if (site === 'minh' && !minhLoaded) {
+        void loadMinh({ category: '', page: 1 });
       } else if (site === 'njavtv' && !njavLoaded) {
         void loadNjavGenres();
       }
     },
     [
       missavLoaded,
+      xvideosLoaded,
+      jableLoaded,
+      xszavLoaded,
       twrankLoaded,
       pornhubLoaded,
       momongaLoaded,
       hitomiLoaded,
+      nukibooksLoaded,
       pashalismLoaded,
       eropuruLoaded,
+      nijigazoLoaded,
+      hkenLoaded,
+      minhLoaded,
       njavLoaded,
       loadMissav,
+      loadXvideos,
+      loadJable,
+      loadXszav,
       loadTwrank,
       loadPornhub,
       loadMomonga,
       loadHitomi,
+      loadNukibooks,
       loadPashalism,
       loadEropuru,
+      loadNijigazo,
+      loadHken,
+      loadMinh,
       loadNjavGenres,
     ],
   );
@@ -769,7 +1153,7 @@ export default function App() {
   };
 
   const openGallery = async (
-    site: 'momonga' | 'hitomi' | 'pashalism' | 'eropuru',
+    site: 'momonga' | 'hitomi' | 'nukibooks' | 'pashalism' | 'eropuru',
     item: MangaCardItem,
   ) => {
     setLastGallerySite(site);
@@ -802,6 +1186,76 @@ export default function App() {
       setErrorMessage('ギャラリーページの解析通信に失敗しました');
     } finally {
       setLoadingMangaDetail(false);
+    }
+  };
+
+  const openNijigazo = async (item: MangaCardItem) => {
+    setLastGallerySite('nijigazo');
+    setLoadingMangaDetail(true);
+    setLoadingVideoDetail(true);
+    setCfBlock(null);
+    setErrorMessage('');
+    setActiveTab('manga');
+
+    try {
+      const params = new URLSearchParams({ url: item.url });
+      const res = await fetchApi(`/api/sites/nijigazo/detail?${params.toString()}`, {
+        headers: buildHeaders(),
+      });
+      const data = await readApiJson(res);
+
+      if (!res.ok || !data.ok) {
+        if (data.cloudflareBlocked) {
+          setCfBlock({ message: data.error, targetUrl: data.targetUrl });
+        } else {
+          setErrorMessage(data.error || '虹画像ページの取得に失敗しました');
+        }
+        return;
+      }
+
+      if (data.mode === 'video' && data.video?.streams?.length > 0) {
+        setActiveVideo(data.video as ExtractedVideoDetail);
+        setActiveTab('player');
+      } else {
+        setActiveManga(data.manga as MangaDetail);
+        setActiveTab('manga');
+      }
+    } catch {
+      setErrorMessage('虹画像ページの解析通信に失敗しました');
+    } finally {
+      setLoadingMangaDetail(false);
+      setLoadingVideoDetail(false);
+    }
+  };
+
+  const openNovel = async (site: 'hken' | 'minh', item: NovelCardItem) => {
+    setLastNovelSite(site);
+    setLoadingNovelDetail(true);
+    setCfBlock(null);
+    setErrorMessage('');
+    setActiveTab('novel');
+
+    try {
+      const params = new URLSearchParams({ url: item.url, id: item.id });
+      const res = await fetchApi(`/api/sites/${site}/detail?${params.toString()}`, {
+        headers: buildHeaders(),
+      });
+      const data = await readApiJson(res);
+
+      if (!res.ok || !data.ok) {
+        if (data.cloudflareBlocked) {
+          setCfBlock({ message: data.error, targetUrl: data.targetUrl });
+        } else {
+          setErrorMessage(data.error || '小説ページの読み込みに失敗しました');
+        }
+        return;
+      }
+
+      setActiveNovel(data.novel as NovelDetail);
+    } catch {
+      setErrorMessage('小説ページの解析通信に失敗しました');
+    } finally {
+      setLoadingNovelDetail(false);
     }
   };
 
@@ -927,6 +1381,15 @@ export default function App() {
     });
   };
 
+  if (!authToken) {
+    return (
+      <StudyPortal
+        apiBaseUrl={config.apiBaseUrl}
+        onLoginSuccess={(token) => setAuthToken(token)}
+      />
+    );
+  }
+
   if (!ageVerified) {
     return <AgeGate onConfirm={handleConfirmAge} />;
   }
@@ -969,7 +1432,8 @@ export default function App() {
           <nav className="hidden md:flex items-center gap-6" aria-label="メインナビゲーション">
             {navItems.map((item) => {
               const isActive =
-                activeTab === item.id || (activeTab === 'manga' && item.id === 'browse');
+                activeTab === item.id ||
+                ((activeTab === 'manga' || activeTab === 'novel') && item.id === 'browse');
               return (
                 <button
                   key={item.id}
@@ -1012,7 +1476,8 @@ export default function App() {
         >
           {navItems.map((item) => {
             const isActive =
-              activeTab === item.id || (activeTab === 'manga' && item.id === 'browse');
+              activeTab === item.id ||
+              ((activeTab === 'manga' || activeTab === 'novel') && item.id === 'browse');
             return (
               <button
                 key={item.id}
@@ -1120,6 +1585,13 @@ export default function App() {
             hitomiPagination={hitomiPagination}
             loadingHitomi={loadingHitomi}
             onLoadHitomi={(opts) => void loadHitomi(opts)}
+            nukibooksCategory={nukibooksCategory}
+            nukibooksType={nukibooksType}
+            nukibooksQuery={nukibooksQuery}
+            nukibooksItems={nukibooksItems}
+            nukibooksPagination={nukibooksPagination}
+            loadingNukibooks={loadingNukibooks}
+            onLoadNukibooks={(opts) => void loadNukibooks(opts)}
             pashalismCategory={pashalismCategory}
             pashalismQuery={pashalismQuery}
             pashalismItems={pashalismItems}
@@ -1135,6 +1607,40 @@ export default function App() {
             loadingEropuru={loadingEropuru}
             onLoadEropuru={(opts) => void loadEropuru(opts)}
             onOpenGallery={(site, item) => void openGallery(site, item)}
+            xvideosQuery={xvideosQuery}
+            xvideosVideos={xvideosVideos}
+            xvideosPagination={xvideosPagination}
+            loadingXvideos={loadingXvideos}
+            onLoadXvideos={(opts) => void loadXvideos(opts)}
+            jableQuery={jableQuery}
+            jableVideos={jableVideos}
+            jablePagination={jablePagination}
+            loadingJable={loadingJable}
+            onLoadJable={(opts) => void loadJable(opts)}
+            xszavQuery={xszavQuery}
+            xszavVideos={xszavVideos}
+            xszavPagination={xszavPagination}
+            loadingXszav={loadingXszav}
+            onLoadXszav={(opts) => void loadXszav(opts)}
+            nijigazoQuery={nijigazoQuery}
+            nijigazoItems={nijigazoItems}
+            nijigazoPagination={nijigazoPagination}
+            loadingNijigazo={loadingNijigazo}
+            onLoadNijigazo={(opts) => void loadNijigazo(opts)}
+            onOpenNijigazo={(item) => void openNijigazo(item)}
+            hkenMode={hkenMode}
+            hkenQuery={hkenQuery}
+            hkenItems={hkenItems}
+            hkenPagination={hkenPagination}
+            loadingHken={loadingHken}
+            onLoadHken={(opts) => void loadHken(opts)}
+            minhCategory={minhCategory}
+            minhQuery={minhQuery}
+            minhItems={minhItems}
+            minhPagination={minhPagination}
+            loadingMinh={loadingMinh}
+            onLoadMinh={(opts) => void loadMinh(opts)}
+            onOpenNovel={(site, item) => void openNovel(site, item)}
           />
         )}
 
@@ -1150,6 +1656,19 @@ export default function App() {
             }}
             buildHeaders={buildHeaders}
             apiBaseUrl={config.apiBaseUrl}
+          />
+        )}
+
+        {/* NOVEL / TEXT READER TAB */}
+        {activeTab === 'novel' && (
+          <NovelReader
+            novel={activeNovel}
+            loading={loadingNovelDetail}
+            onBackToList={() => {
+              setActiveSite(lastNovelSite);
+              setActiveTab('browse');
+              ensureSiteLoaded(lastNovelSite);
+            }}
           />
         )}
 

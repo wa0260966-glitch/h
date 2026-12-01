@@ -31,6 +31,7 @@ export interface ExtractedStream {
   url: string;
   type: 'hls' | 'mp4';
   sourceType: 'master' | 'variant' | 'direct';
+  referer?: string;
 }
 
 export interface ExtractedVideoDetail {

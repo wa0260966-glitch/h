@@ -119,7 +119,8 @@ export function HlsPlayer({
   const playbackUrl = useMemo(() => {
     if (!activeStream) return '';
     if (!useProxy) return activeStream.url;
-    return buildApiUrl(`/api/hls-proxy?url=${encodeURIComponent(activeStream.url)}`, apiBaseUrl);
+    const refParam = activeStream.referer ? `&ref=${encodeURIComponent(activeStream.referer)}` : '';
+    return buildApiUrl(`/api/hls-proxy?url=${encodeURIComponent(activeStream.url)}${refParam}`, apiBaseUrl);
   }, [activeStream, useProxy, apiBaseUrl]);
 
   const safePoster = useMemo(() => resolvePosterSrc(poster, apiBaseUrl), [poster, apiBaseUrl]);
@@ -139,7 +140,8 @@ export function HlsPlayer({
     setDownloadTargetUrl(activeStream.url);
     let cancelled = false;
 
-    fetch(buildApiUrl(`/api/hls-variants?url=${encodeURIComponent(activeStream.url)}`, apiBaseUrl))
+    const refParam = activeStream.referer ? `&ref=${encodeURIComponent(activeStream.referer)}` : '';
+    fetch(buildApiUrl(`/api/hls-variants?url=${encodeURIComponent(activeStream.url)}${refParam}`, apiBaseUrl))
       .then((r) => r.json())
       .then((data: { ok?: boolean; variants?: HlsVariantOption[] }) => {
         if (cancelled) return;
